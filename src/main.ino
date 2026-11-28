@@ -11,7 +11,7 @@
 // System configuration
 // -----------------------------------------------------------------------------
 
-constexpr uint8_t FLOOR_COUNT = 4;
+constexpr uint8_t FLOOR_COUNT = 3;
 constexpr uint8_t PCF8574_ADDRESS = 0x20;
 constexpr unsigned long BUTTON_SCAN_INTERVAL_MS = 20;
 constexpr unsigned long BUTTON_DEBOUNCE_MS = 40;
@@ -37,7 +37,7 @@ constexpr uint8_t MOTOR_IN2_PIN = 6;
 constexpr uint8_t MOTOR_ENA_PIN = 9;
 constexpr uint8_t DEFAULT_MOTOR_PWM = 150;
 
-const uint8_t FLOOR_SENSOR_PINS[FLOOR_COUNT] = {10, 11, 12, 13};
+const uint8_t FLOOR_SENSOR_PINS[FLOOR_COUNT] = {10, 11, 12};
 constexpr uint8_t FLOOR_SENSOR_ACTIVE_LEVEL = HIGH;
 
 // -----------------------------------------------------------------------------
@@ -374,7 +374,12 @@ void clearFloorRequests(uint8_t floorIndex) {
 // -----------------------------------------------------------------------------
 
 void registerButtonPress(uint8_t buttonBit) {
-  if (buttonBit < 4) {
+  // P3 and P7 are unused in the three-floor configuration.
+  if (buttonBit == 3 || buttonBit == 7) {
+    return;
+  }
+
+  if (buttonBit < 3) {
     addExternalRequest(buttonBit);
     Serial.print(F("External request: Floor "));
     Serial.println(buttonBit + 1);
