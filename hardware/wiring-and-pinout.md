@@ -8,11 +8,16 @@ This document records the wiring tested in the current Arduino Uno simulation. I
 |---|---|---|
 | A0 | Emergency signal | HIGH normally; LOW when the normally-closed button is pressed |
 | A1 | Speaker | Use `tone()` / `noTone()` for a clean tone |
+| A2 | Red LED | ON while moving DOWN; series resistor required |
 | A4 | PCF8574 SDA | I2C data |
 | A5 | PCF8574 SCL | I2C clock |
+| D2 | 74HC595 DS | Serial data |
+| D3 | 74HC595 SH_CP | Shift clock |
+| D4 | 74HC595 ST_CP | Latch clock |
 | D5 | L298 IN1 | Motor direction |
 | D6 | L298 IN2 | Motor direction |
 | D7 | Manual Reset button | NO push button to GND; INPUT_PULLUP |
+| D8 | Green LED | ON while moving UP; series resistor required |
 | D9 | L298 ENA through AND gate | PWM enable; default test PWM 150 |
 | D10 | IR sensor, Floor 1 | HIGH on detection |
 | D11 | IR sensor, Floor 2 | HIGH on detection |
@@ -20,6 +25,13 @@ This document records the wiring tested in the current Arduino Uno simulation. I
 | D13 | IR sensor, Floor 4 | HIGH on detection |
 
 Avoid using D0/D1 for application I/O while the Virtual Terminal is used for Serial debugging.
+
+## Direction Indicator LEDs
+
+- Green LED anode -> Arduino D8 through a 220Ω–330Ω series resistor; cathode -> GND.
+- Red LED anode -> Arduino A2 through a 220Ω–330Ω series resistor; cathode -> GND.
+- Green turns on only in `MOVING_UP`; red turns on only in `MOVING_DOWN`.
+- Both remain off in `IDLE`, `POSITION_UNKNOWN`, and `EMERGENCY`.
 
 ## PCF8574
 
@@ -42,13 +54,20 @@ Avoid using D0/D1 for application I/O while the Virtual Terminal is used for Ser
 
 Each button connects its PCF8574 port pin to GND. Write `0xFF` before reading the quasi-bidirectional inputs. A pressed button reads LOW.
 
-## 16x2 I2C LCD
+## 74HC595 and Common-Anode Display
 
-- LCD I2C backpack address: `0x38` (confirmed by the Proteus I2C scanner and static-text test).
-- SDA -> Arduino A4; SCL -> Arduino A5. These lines are shared with the PCF8574 button expander at `0x20`.
-- The LCD and PCF8574 use different I2C addresses, so they coexist on the same bus without consuming additional Arduino I/O pins.
-- The firmware uses the `LiquidCrystal_I2C` library and initializes the display with `lcd.init()` and `lcd.backlight()`.
-- Row 1 shows the confirmed floor; row 2 shows `Direction: UP`, `Direction: DOWN`, or `Direction: IDLE`. Emergency and unknown-position states take priority and display their status.
+| 74HC595 pin | Connection |
+|---|---|
+| 16 VCC | +5V |
+| 8 GND | GND |
+| 14 DS | Arduino D2 |
+| 11 SH_CP | Arduino D3 |
+| 12 ST_CP | Arduino D4 |
+| 13 OE | GND (enabled) |
+| 10 MR | +5V (inactive reset) |
+| Q0..Q7 | Segments A, B, C, D, E, F, G, DP respectively |
+
+The display is common-anode: common pins connect to +5V and each segment is active LOW. Use an individual series current-limiting resistor for every segment used (including DP if connected). The simulation uses 220 ohms per segment.
 
 ## Motor Driver
 
