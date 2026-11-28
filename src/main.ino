@@ -5,8 +5,6 @@
 
 #include <Arduino.h>
 #include <Wire.h>
-#include <LiquidCrystal_I2C.h>
-#include <string.h>
 
 // -----------------------------------------------------------------------------
 // System configuration
@@ -14,11 +12,6 @@
 
 constexpr uint8_t FLOOR_COUNT = 4;
 constexpr uint8_t PCF8574_ADDRESS = 0x20;
-constexpr uint8_t LCD_I2C_ADDRESS = 0x38;
-constexpr uint8_t LCD_COLUMNS = 16;
-constexpr uint8_t LCD_ROWS = 2;
-
-LiquidCrystal_I2C lcd(LCD_I2C_ADDRESS, LCD_COLUMNS, LCD_ROWS);
 constexpr unsigned long BUTTON_SCAN_INTERVAL_MS = 20;
 constexpr unsigned long BUTTON_DEBOUNCE_MS = 40;
 constexpr unsigned long POSITION_SCAN_INTERVAL_MS = 20;
@@ -32,10 +25,16 @@ constexpr unsigned long RESET_DEBOUNCE_MS = 40;
 
 constexpr uint8_t EMERGENCY_PIN = A0;  // NC switch: HIGH = normal, LOW = pressed
 constexpr uint8_t RESET_PIN = 7;       // NO push button: LOW while pressed
-constexpr uint8_t SPEAKER_PIN = A1;
+constexpr uint8_t SPEAKER_PIN   = A1;
+constexpr uint8_t UP_LED_PIN = 8;    // Green: elevator moving up
+constexpr uint8_t DOWN_LED_PIN = A2; // Red: elevator moving down
 
 constexpr uint8_t I2C_SDA_PIN = A4;
 constexpr uint8_t I2C_SCL_PIN = A5;
+
+constexpr uint8_t DISPLAY_DATA_PIN  = 2;
+constexpr uint8_t DISPLAY_CLOCK_PIN = 3;
+constexpr uint8_t DISPLAY_LATCH_PIN = 4;
 
 constexpr uint8_t MOTOR_IN1_PIN = 5;
 constexpr uint8_t MOTOR_IN2_PIN = 6;
@@ -110,11 +109,27 @@ bool resetButtonCandidateHigh = true;
 unsigned long resetButtonChangeMs = 0;
 
 // -----------------------------------------------------------------------------
-// LCD Display Manager — floor and system status on a 16x2 I2C LCD
+// Direction Indicator — green for UP, red for DOWN
 // -----------------------------------------------------------------------------
 
-char lastLcdLine0[17] = "";
-char lastLcdLine1[17] = "";
+void updateDirectionLeds() {
+  digitalWrite(UP_LED_PIN, elevatorState == ElevatorState::MOVING_UP ? HIGH : LOW);
+  digitalWrite(DOWN_LED_PIN, elevatorState == ElevatorState::MOVING_DOWN ? HIGH : LOW);
+}
+
+// -----------------------------------------------------------------------------
+// Display Manager — current floor on a common-anode 7-segment display
+// -----------------------------------------------------------------------------
+
+// Common-anode segments are active LOW. Bit order: DP-G-F-E-D-C-B-A.
+const uint8_t FLOOR_DISPLAY_PATTERNS[FLOOR_COUNT] = {
+  0xF9, // 1
+  0xA4, // 2
+  0xB0, // 3
+  0x99  // 4
+};
+
+uint8_t lastDisplayedFloor = 0xFF;
 
 // -----------------------------------------------------------------------------
 // Audio Manager — non-blocking arrival and emergency notifications
@@ -240,47 +255,30 @@ void updateAudioManager(unsigned long now) {
 
 // -----------------------------------------------------------------------------
 
-void writeLcdLine(uint8_t row, const char *line, char *lastLine) {
-  if (strncmp(line, lastLine, LCD_COLUMNS) == 0) {
-    return;
-  }
-
-  lcd.setCursor(0, row);
-  lcd.print(line);
-  strncpy(lastLine, line, LCD_COLUMNS);
-  lastLine[LCD_COLUMNS] = '\0';
+void writeDisplayPattern(uint8_t pattern) {
+  digitalWrite(DISPLAY_LATCH_PIN, LOW);
+  shiftOut(DISPLAY_DATA_PIN, DISPLAY_CLOCK_PIN, MSBFIRST, pattern);
+  digitalWrite(DISPLAY_LATCH_PIN, HIGH);
 }
 
 void updateDisplay() {
-  char line0[17] = "";
-  char line1[17] = "";
+  // Show the last confirmed floor; blank the display when position is unknown.
+  const uint8_t floorToDisplay =
+      (positionKnown && currentFloor >= 1 && currentFloor <= FLOOR_COUNT)
+          ? currentFloor
+          : 0;
 
-  if (emergencyLatched || elevatorState == ElevatorState::EMERGENCY) {
-    snprintf(line0, sizeof(line0), "SMART ELEVATOR");
-    snprintf(line1, sizeof(line1), "EMERGENCY ACTIVE");
-  } else if (!positionKnown || elevatorState == ElevatorState::POSITION_UNKNOWN) {
-    snprintf(line0, sizeof(line0), "Floor: UNKNOWN");
-    snprintf(line1, sizeof(line1), "POSITION UNKNOWN");
-  } else {
-    snprintf(line0, sizeof(line0), "Floor: %u", currentFloor);
-
-    if (elevatorState == ElevatorState::MOVING_UP) {
-      snprintf(line1, sizeof(line1), "Direction: UP");
-    } else if (elevatorState == ElevatorState::MOVING_DOWN) {
-      snprintf(line1, sizeof(line1), "Direction: DOWN");
-    } else {
-      snprintf(line1, sizeof(line1), "Direction: IDLE");
-    }
+  // Avoid shifting the same value repeatedly.
+  if (floorToDisplay == lastDisplayedFloor) {
+    return;
   }
 
-  // Pad both rows to 16 characters so old text is always overwritten.
-  for (uint8_t i = (uint8_t)strlen(line0); i < LCD_COLUMNS; i++) line0[i] = ' ';
-  line0[LCD_COLUMNS] = '\0';
-  for (uint8_t i = (uint8_t)strlen(line1); i < LCD_COLUMNS; i++) line1[i] = ' ';
-  line1[LCD_COLUMNS] = '\0';
+  const uint8_t pattern = (floorToDisplay == 0)
+      ? 0xFF
+      : FLOOR_DISPLAY_PATTERNS[floorToDisplay - 1];
 
-  writeLcdLine(0, line0, lastLcdLine0);
-  writeLcdLine(1, line1, lastLcdLine1);
+  writeDisplayPattern(pattern);
+  lastDisplayedFloor = floorToDisplay;
 }
 
 // -----------------------------------------------------------------------------
@@ -787,16 +785,23 @@ void setup() {
   pinMode(SPEAKER_PIN, OUTPUT);
   noTone(SPEAKER_PIN);
 
+  pinMode(UP_LED_PIN, OUTPUT);
+  pinMode(DOWN_LED_PIN, OUTPUT);
+  digitalWrite(UP_LED_PIN, LOW);
+  digitalWrite(DOWN_LED_PIN, LOW);
+
+  pinMode(DISPLAY_DATA_PIN, OUTPUT);
+  pinMode(DISPLAY_CLOCK_PIN, OUTPUT);
+  pinMode(DISPLAY_LATCH_PIN, OUTPUT);
+  digitalWrite(DISPLAY_LATCH_PIN, LOW);
+  shiftOut(DISPLAY_DATA_PIN, DISPLAY_CLOCK_PIN, MSBFIRST, 0xFF);
+  digitalWrite(DISPLAY_LATCH_PIN, HIGH);
+
   for (uint8_t i = 0; i < FLOOR_COUNT; i++) {
     pinMode(FLOOR_SENSOR_PINS[i], INPUT);
   }
 
   Wire.begin();
-
-  lcd.init();
-  lcd.backlight();
-  lcd.clear();
-
   Wire.beginTransmission(PCF8574_ADDRESS);
   Wire.write(0xFF);
   const uint8_t pcf8574Status = Wire.endTransmission();
@@ -851,6 +856,7 @@ void loop() {
   }
 
   updateElevatorController();
+  updateDirectionLeds();
   updateDisplay();
   updateAudioManager(now);
 }
