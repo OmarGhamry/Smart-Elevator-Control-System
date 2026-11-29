@@ -572,7 +572,9 @@ void attemptEmergencyReset() {
   emergencyLatched = false;
   targetFloor = 0;
   currentDirection = Direction::STOPPED;
-  elevatorState = ElevatorState::IDLE;
+  elevatorState = sensorFaultLatched
+      ? ElevatorState::SENSOR_ERROR
+      : ElevatorState::IDLE;
 
   Serial.println(F("Emergency: RESET COMPLETE"));
 }
