@@ -745,6 +745,7 @@ void updateElevatorController() {
   if (targetFloor != 0 && currentFloor == targetFloor) {
     stopMotor();
     clearFloorRequests(currentFloor - 1);
+    currentFloorJustServed = true;
     targetFloor = 0;
     currentDirection = Direction::STOPPED;
     elevatorState = ElevatorState::IDLE;
