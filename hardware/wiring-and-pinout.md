@@ -6,7 +6,7 @@ This document records the current three-floor Arduino Uno simulation wiring. It 
 
 | Arduino pin | Signal / component | Notes |
 |---|---|---|
-| A0 | Emergency signal | NC switch; HIGH normally, LOW when pressed |
+| A0 | Emergency signal | NO push button; LOW normally, HIGH when pressed; 10kΩ pull-down to GND |
 | A1 | Speaker | Use tone()/noTone() |
 | A4 | I2C SDA | Shared by PCF8574 and LCD |
 | A5 | I2C SCL | Shared by PCF8574 and LCD |
@@ -63,7 +63,7 @@ The firmware ignores P3 and P7 because the current prototype has three floors.
 
 - L298 module: logic supply, motor supply, and common GND connected according to the selected Proteus model.
 - IN1 -> D5; IN2 -> D6; ENA -> output of the emergency AND gate.
-- D9 PWM -> one AND-gate input; emergency-normal signal -> the other input.
+- D9 PWM -> one AND-gate input; output of the emergency NOT gate -> the other input.
 - OUT1/OUT2 -> motor terminals.
 - The two small terminals beneath OUT2 on the specific TheEngineeringProjects Proteus module were connected to GND to make that simulation model operate. This is specific to that library model; do not generalize it to a physical L298 module without checking its pinout.
 
@@ -71,13 +71,13 @@ PWM 150 is a simulation starting point, not a calibrated physical speed.
 
 ## Emergency Circuit
 
-- +5V -> normally-closed emergency button -> emergency signal node.
-- Emergency signal node -> 10kΩ pull-down resistor -> GND.
-- Emergency signal node -> Arduino A0 and one AND-gate input.
-- Arduino D9 PWM -> other AND-gate input.
+- Emergency NO push button is connected between +5V and the emergency signal node.
+- The emergency signal node is connected directly to Arduino A0, a 10kΩ pull-down resistor to GND, and the input of a NOT gate.
+- The NOT-gate output is connected to one AND-gate input.
+- Arduino D9 PWM is connected to the other AND-gate input.
 - AND-gate output -> L298 ENA.
 
-Normal state reads HIGH and allows PWM through. Pressing the NC switch opens the circuit, the signal becomes LOW, and the AND gate forces ENA LOW. Firmware also latches emergency; releasing the button must not automatically resume motion.
+Normal state: the NO button is released, A0 reads LOW, the pull-down holds the signal LOW, and the NOT gate outputs HIGH to permit PWM through the AND gate. Pressed state: +5V drives A0 HIGH, the NOT gate outputs LOW, and the AND gate forces ENA LOW. Firmware also latches emergency; releasing the button must not automatically resume motion. The D7 reset button remains a separate NO button to GND using INPUT_PULLUP.
 
 **Do not alter this tested emergency circuit or its firmware behavior as part of unrelated wiring changes.** This is an educational simulation circuit, not a certified safety circuit.
 
