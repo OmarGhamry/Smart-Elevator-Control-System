@@ -546,10 +546,21 @@ void attemptEmergencyReset() {
 
     sensorFaultLatched = false;
     travelWatchActive = false;
+
+    // A sensor fault reset cancels all pending requests.
+    for (uint8_t floorIndex = 0; floorIndex < FLOOR_COUNT; floorIndex++) {
+      internalRequests[floorIndex] = false;
+      externalRequests[floorIndex] = false;
+    }
+
     targetFloor = 0;
     currentDirection = Direction::STOPPED;
+    floorStopDelayActive = false;
+    currentFloorJustServed = false;
     elevatorState = ElevatorState::IDLE;
+
     Serial.println(F("Sensor fault: RESET COMPLETE"));
+    Serial.println(F("All pending requests cleared"));
     return;
   }
 
