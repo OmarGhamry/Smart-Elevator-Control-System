@@ -75,6 +75,7 @@ bool positionKnown = false;
 bool emergencyLatched = false;
 bool floorStopDelayActive = false;
 unsigned long floorStopDelayStartedMs = 0;
+bool currentFloorJustServed = false;
 
 bool internalRequests[FLOOR_COUNT] = {false};
 bool externalRequests[FLOOR_COUNT] = {false};
@@ -427,7 +428,14 @@ void readFloorSensors(unsigned long now) {
         // represents a newly reached floor.
         if (positionSensorsInitialized &&
             !wasDetected && floorSensorStates[floorIndex]) {
-          currentFloor = floorIndex + 1;
+          const uint8_t newlyDetectedFloor = floorIndex + 1;
+          if (newlyDetectedFloor != currentFloor) {
+            // Once the cabin leaves a served floor, any new request for that
+            // floor becomes eligible to be served on a later pass.
+            currentFloorJustServed = false;
+          }
+
+          currentFloor = newlyDetectedFloor;
           positionKnown = true;
 
           Serial.print(F("Position detected: Floor "));
@@ -535,6 +543,8 @@ void updateSafetyManager(unsigned long now) {
 
     targetFloor = 0;
     currentDirection = Direction::STOPPED;
+    floorStopDelayActive = false;
+    currentFloorJustServed = false;
     elevatorState = ElevatorState::EMERGENCY;
     Serial.println(F("Emergency: LATCHED"));
     Serial.println(F("All pending requests cleared"));
@@ -623,7 +633,8 @@ uint8_t findNextRequestedFloor() {
     uint8_t closestDistance = FLOOR_COUNT + 1;
 
     for (uint8_t floor = 1; floor <= FLOOR_COUNT; floor++) {
-      if (!isFloorRequested(floor - 1)) {
+      if (!isFloorRequested(floor - 1) ||
+          (currentFloorJustServed && floor == currentFloor)) {
         continue;
       }
 
@@ -658,8 +669,9 @@ void updateScheduling() {
 
   // A request for the floor the cabin is already on must be served
   // immediately; it must never be interpreted as a DOWN movement.
-  if (isFloorRequested(currentFloor - 1)) {
+  if (isFloorRequested(currentFloor - 1) && !currentFloorJustServed) {
     clearFloorRequests(currentFloor - 1);
+    currentFloorJustServed = true;
     targetFloor = 0;
     currentDirection = Direction::STOPPED;
     elevatorState = ElevatorState::IDLE;
