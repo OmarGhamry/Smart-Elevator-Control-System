@@ -17,7 +17,7 @@ An academic **Computer Organization** project that implements and simulates a th
 | Input expander | PCF8574 at I2C address 0x20 |
 | Display | 16x2 I2C LCD at address 0x27 |
 | Audio | Speaker on A1, driven with tone()/noTone() |
-| Emergency | Normally-closed switch on A0, plus a hardware motor-enable gate |
+| Emergency | Normally-open push button on A0 (active HIGH), 10kΩ pull-down, NOT + AND hardware motor-enable gate |
 | Doors | Out of scope; no automatic door mechanism |
 
 The complete current mapping is in [hardware/wiring-and-pinout.md](hardware/wiring-and-pinout.md). Proteus results validate the configured simulation models and firmware logic only. Physical motor, sensor, power, braking, mechanical retention, and safety behavior require separate validation.
@@ -31,7 +31,7 @@ The complete current mapping is in [hardware/wiring-and-pinout.md](hardware/wiri
 - Control upward/downward movement through an H-bridge.
 - Show the confirmed floor and current state on the LCD.
 - Play arrival, emergency, and position-unknown audio alerts.
-- Latch emergency until the NC switch is released and a deliberate reset is accepted with a confirmed cabin position.
+- Latch emergency until the NO button is released and a deliberate reset is accepted with a confirmed cabin position.
 - Clear all pending requests when emergency is first latched.
 - Keep the motor stopped while the cabin position is unknown.
 
