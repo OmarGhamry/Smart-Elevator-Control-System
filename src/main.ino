@@ -369,15 +369,32 @@ void clearFloorRequests(uint8_t floorIndex) {
 // -----------------------------------------------------------------------------
 
 void registerButtonPress(uint8_t buttonIndex) {
+  if (buttonIndex >= 6) {
+    return;
+  }
+
+  const uint8_t floorIndex = (buttonIndex < 3)
+      ? buttonIndex
+      : buttonIndex - 3;
+  const uint8_t requestedFloor = floorIndex + 1;
+
+  // Ignore repeated requests for the floor that has just been served while
+  // the cabin is still there. Once another floor is detected, new requests
+  // for the previously served floor are accepted normally.
+  if (currentFloorJustServed && requestedFloor == currentFloor) {
+    Serial.print(F("Request ignored: cabin is still at served Floor "));
+    Serial.println(requestedFloor);
+    return;
+  }
+
   if (buttonIndex < 3) {
-    addExternalRequest(buttonIndex);
+    addExternalRequest(floorIndex);
     Serial.print(F("External request: Floor "));
-    Serial.println(buttonIndex + 1);
-  } else if (buttonIndex < 6) {
-    const uint8_t floorIndex = buttonIndex - 3;
+    Serial.println(requestedFloor);
+  } else {
     addInternalRequest(floorIndex);
     Serial.print(F("Internal request: Floor "));
-    Serial.println(floorIndex + 1);
+    Serial.println(requestedFloor);
   }
 }
 
