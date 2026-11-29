@@ -14,18 +14,19 @@ This list describes the three-floor simulation currently integrated and tested i
 | External request push buttons | 3 | Hall calls for Floors 1–3 |
 | Internal request push buttons | 3 | Cabin destinations for Floors 1–3 |
 | 16x2 I2C LCD | 1 | Floor and state display; I2C address 0x27 |
-| Emergency NC push button | 1 | Active-low emergency input on A0 |
+| Emergency NO push button | 1 | Active-high emergency input on A0; connected to +5V when pressed |
 | Manual reset NO push button | 1 | Reset input on D7, INPUT_PULLUP |
+| NOT gate | 1 | Inverts the active-HIGH emergency signal to an active-LOW motor-inhibit signal |
 | AND gate | 1 | Hardware motor-enable gate for emergency stop |
 | Speaker | 1 | Audible alerts on A1 |
-| Pull-down resistor | 1 | 10kΩ on emergency signal node |
+| Pull-down resistor | 1 | 10kΩ between A0 emergency signal node and GND |
 | Wiring / common ground | As required | Signal and power interconnection |
 
 ## Arduino Uno Pin Assignment
 
 | Arduino pin | Connected component | Notes |
 |---|---|---|
-| A0 | Emergency signal | NC switch; HIGH normal, LOW emergency |
+| A0 | Emergency signal | NO switch; LOW normal, HIGH emergency; 10kΩ pull-down to GND |
 | A1 | Speaker | tone()/noTone() output |
 | A4 | I2C SDA | PCF8574 + LCD |
 | A5 | I2C SCL | PCF8574 + LCD |
