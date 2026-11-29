@@ -7,7 +7,7 @@ Proposed division for a seven-member team. Adjust names and workload after the t
 | Member | Role | Responsibilities | Deliverables |
 |---|---|---|---|
 | 1 | Team Lead & Integration | Track scope, schedule, interfaces, GitHub workflow, integration readiness, and final review | Project plan, interface agreement, integration checklist |
-| 2 | Mechanical Design & Construction | Four-floor cardboard/foam-board structure, cabin, guide rails, motor mount, lift line/drum, mechanical retention | Dimensioned sketch, assembled shaft/cabin, mechanical test notes |
+| 2 | Mechanical Design & Construction | Three-floor cardboard/foam-board structure, cabin, guide rails, motor mount, lift line/drum, mechanical retention | Dimensioned sketch, assembled shaft/cabin, mechanical test notes |
 | 3 | Motor & Power Electronics | Compare motors, calculate/test lift capability, select H-bridge and supply, implement direction/PWM control | Motor selection record, driver wiring, tested motor-control module |
 | 4 | Sensors & Floor Detection | Select and mount floor sensors and end limits, read inputs, identify current floor, handle sensor faults | Sensor wiring, floor-detection module, sensor test report |
 | 5 | User Interface & Requests | Button layout, debouncing, request input/storage interface, LCD/LED status display | Input module, request interface, display module |
@@ -18,7 +18,7 @@ Proposed division for a seven-member team. Adjust names and workload after the t
 
 - Member 1 coordinates but does not become the sole integrator or sole tester.
 - Members 2 and 3 must coordinate shaft geometry, motor mounting, drum radius, and load testing.
-- Members 3 and 4 must agree on motor-driver and sensor electrical interfaces with the ESP32.
+- Members 3 and 4 must agree on motor-driver and sensor electrical interfaces with the Arduino Uno.
 - Members 4 and 6 must agree on how floor arrival and current position are represented in code.
 - Members 5 and 6 must agree on the request data structure and button-to-floor mapping.
 - Member 7 participates in safety design from the beginning, not only at the end.
@@ -50,7 +50,7 @@ Proposed division for a seven-member team. Adjust names and workload after the t
 - Fix integration issues before full-height operation.
 
 ### M5 — Verification and Demonstration
-- Test all four floors, simultaneous requests, both directions, idle behavior, emergency stop, and travel limits.
+- Test all three floors, simultaneous requests, both directions, idle behavior, emergency stop, and travel limits.
 - Record expected versus actual behavior.
 - Prepare final explanation, diagrams, and demonstration.
 - The repository owner promotes a verified stable milestone from `develop` to `main`.
@@ -74,6 +74,6 @@ Proposed division for a seven-member team. Adjust names and workload after the t
 - Motor model, H-bridge, and supply.
 - Floor sensors and independent travel-limit arrangement.
 - Button layout and request behavior.
-- Scheduling algorithm (LOOK is a candidate, not yet final).
+- Scheduling policy: LOOK-style directional collective scheduling in the current simulation.
 - Display choice and firmware toolchain.
 - Names assigned to each role and milestone dates.
