@@ -287,7 +287,7 @@ enum class MotorRotation : uint8_t {
   CLOCKWISE,
   COUNTERCLOCKWISE
 };
-
+void setMotorRotation(MotorRotation rotation);
 // PROVISIONAL mapping for Proteus integration.
 // Confirm the real UP/DOWN relationship on the physical pulley before hardware use.
 constexpr MotorRotation UP_MOTOR_ROTATION = MotorRotation::COUNTERCLOCKWISE;
