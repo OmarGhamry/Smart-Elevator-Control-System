@@ -19,6 +19,7 @@ constexpr unsigned long SENSOR_DEBOUNCE_MS = 30;
 constexpr unsigned long POSITION_STARTUP_CHECK_MS = 50;
 constexpr unsigned long RESET_DEBOUNCE_MS = 40;
 constexpr unsigned long INTERMEDIATE_FLOOR_STOP_MS = 2000;
+constexpr unsigned long MAX_FLOOR_TO_FLOOR_TRAVEL_MS = 5000;
 
 // -----------------------------------------------------------------------------
 // Arduino Uno pin mapping
@@ -57,7 +58,8 @@ enum class ElevatorState : uint8_t {
   IDLE,
   MOVING_UP,
   MOVING_DOWN,
-  EMERGENCY
+  EMERGENCY,
+  SENSOR_ERROR
 };
 
 enum class Direction : int8_t {
@@ -76,6 +78,9 @@ bool emergencyLatched = false;
 bool floorStopDelayActive = false;
 unsigned long floorStopDelayStartedMs = 0;
 bool currentFloorJustServed = false;
+bool sensorFaultLatched = false;
+bool travelWatchActive = false;
+unsigned long travelSegmentStartedMs = 0;
 
 bool internalRequests[FLOOR_COUNT] = {false};
 bool externalRequests[FLOOR_COUNT] = {false};
@@ -178,8 +183,9 @@ void updateAudioManager(unsigned long now) {
   }
 
   // Alert only after startup sensor evaluation confirms an unknown position.
-  if (positionSensorsInitialized &&
-      (!positionKnown || elevatorState == ElevatorState::POSITION_UNKNOWN)) {
+  if (sensorFaultLatched ||
+      (positionSensorsInitialized &&
+       (!positionKnown || elevatorState == ElevatorState::POSITION_UNKNOWN))) {
     arrivalBeepPending = false;
 
     if (arrivalBeepActive) {
@@ -258,6 +264,9 @@ void updateDisplay() {
         break;
       case ElevatorState::EMERGENCY:
         snprintf(line2, sizeof(line2), "EMERGENCY");
+        break;
+      case ElevatorState::SENSOR_ERROR:
+        snprintf(line2, sizeof(line2), "SENSOR ERROR");
         break;
     }
   }
@@ -455,6 +464,11 @@ void readFloorSensors(unsigned long now) {
           currentFloor = newlyDetectedFloor;
           positionKnown = true;
 
+          // A newly confirmed floor starts a fresh floor-to-floor travel segment.
+          if (travelWatchActive) {
+            travelSegmentStartedMs = now;
+          }
+
           Serial.print(F("Position detected: Floor "));
           Serial.println(currentFloor);
         }
@@ -523,6 +537,22 @@ bool isPositionConfirmedForReset() {
 }
 
 void attemptEmergencyReset() {
+  // A sensor fault can be cleared only after a floor sensor confirms the cabin.
+  if (sensorFaultLatched && !emergencyLatched) {
+    if (!isPositionConfirmedForReset()) {
+      Serial.println(F("Sensor fault reset denied: position is not confirmed"));
+      return;
+    }
+
+    sensorFaultLatched = false;
+    travelWatchActive = false;
+    targetFloor = 0;
+    currentDirection = Direction::STOPPED;
+    elevatorState = ElevatorState::IDLE;
+    Serial.println(F("Sensor fault: RESET COMPLETE"));
+    return;
+  }
+
   if (!emergencyLatched) {
     return;
   }
@@ -562,6 +592,7 @@ void updateSafetyManager(unsigned long now) {
     currentDirection = Direction::STOPPED;
     floorStopDelayActive = false;
     currentFloorJustServed = false;
+    travelWatchActive = false;
     elevatorState = ElevatorState::EMERGENCY;
     Serial.println(F("Emergency: LATCHED"));
     Serial.println(F("All pending requests cleared"));
@@ -673,7 +704,7 @@ uint8_t findNextRequestedFloor() {
 
 void updateScheduling() {
   if (emergencyLatched || elevatorState == ElevatorState::EMERGENCY ||
-      floorStopDelayActive) {
+      sensorFaultLatched || floorStopDelayActive) {
     return;
   }
 
@@ -734,6 +765,12 @@ void updateScheduling() {
 void updateElevatorController() {
   if (emergencyLatched || elevatorState == ElevatorState::EMERGENCY) {
     stopMotor();
+    travelWatchActive = false;
+    return;
+  }
+
+  if (sensorFaultLatched || elevatorState == ElevatorState::SENSOR_ERROR) {
+    stopMotor();
     return;
   }
 
@@ -747,6 +784,7 @@ void updateElevatorController() {
     }
 
     floorStopDelayActive = false;
+    travelWatchActive = false;
     Serial.println(F("Intermediate floor stop complete"));
   }
 
@@ -766,6 +804,7 @@ void updateElevatorController() {
     targetFloor = 0;
     currentDirection = Direction::STOPPED;
     elevatorState = ElevatorState::IDLE;
+    travelWatchActive = false;
 
     Serial.print(F("Target reached: Floor "));
     Serial.println(currentFloor);
@@ -790,6 +829,7 @@ void updateElevatorController() {
   }
 
   // Translate the scheduler's logical direction into a motor rotation.
+  // The timeout monitor starts when the controller actually begins moving.
   if (targetFloor > currentFloor) {
     currentDirection = Direction::UP;
     elevatorState = ElevatorState::MOVING_UP;
@@ -869,6 +909,39 @@ void setup() {
   lastAudioUpdateMs = now;
 }
 
+void updateSensorTimeout(unsigned long now) {
+  if (emergencyLatched || sensorFaultLatched) {
+    return;
+  }
+
+  const bool moving =
+      elevatorState == ElevatorState::MOVING_UP ||
+      elevatorState == ElevatorState::MOVING_DOWN;
+
+  if (!moving) {
+    travelWatchActive = false;
+    return;
+  }
+
+  if (!travelWatchActive) {
+    travelWatchActive = true;
+    travelSegmentStartedMs = now;
+    return;
+  }
+
+  if (now - travelSegmentStartedMs >= MAX_FLOOR_TO_FLOOR_TRAVEL_MS) {
+    sensorFaultLatched = true;
+    travelWatchActive = false;
+    stopMotor();
+    targetFloor = 0;
+    currentDirection = Direction::STOPPED;
+    elevatorState = ElevatorState::SENSOR_ERROR;
+
+    Serial.println(F("SENSOR ERROR: floor sensor timeout"));
+    Serial.println(F("Motor stopped; press RESET after position is confirmed"));
+  }
+}
+
 void loop() {
   const unsigned long now = millis();
 
@@ -883,6 +956,9 @@ void loop() {
     lastPositionScanMs = now;
     readFloorSensors(now);
   }
+
+  // Detect a missing floor sensor before issuing another motor command.
+  updateSensorTimeout(now);
 
   // Service a newly reached target before the scheduler selects another one.
   updateElevatorController();
