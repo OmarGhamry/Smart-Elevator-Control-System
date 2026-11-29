@@ -12,7 +12,7 @@ This file records the end-to-end scenarios run on the current three-floor firmwa
 | T04 | Leave the elevator idle, then request Floor 2 | Remain stopped while idle; accept and complete the new request | PASS |
 | T05 | Queue Floor 1 and Floor 3 requests while at Floor 2 | Serve Floor 1 first, then Floor 3 | PASS |
 | T06 | From Floor 3, queue an internal Floor 2 request and an external Floor 1 request | Continue DOWN and serve Floor 2 before Floor 1 | PASS |
-| T07 | Activate emergency during movement | Motor stops; pending requests are cleared; releasing emergency does not resume motion; manual reset is required | PASS |
+| T07 | Activate emergency while idle and during movement | Motor stops immediately through the hardware gate; LCD shows EMERGENCY; pending requests are cleared; releasing the NO button does not resume motion; manual reset is required; normal floor requests work again after reset | PASS |
 | T08 | Restart with all floor sensors inactive, then request Floor 3 | Show POSITION UNKNOWN and keep motor stopped; request must not cause movement until a floor sensor confirms position | PASS |
 
 ### T08 Recovery Observation
@@ -26,7 +26,8 @@ During T08, the Floor 3 request did not start movement while all sensors were in
 - Three floor sensor inputs and active-HIGH detection.
 - LCD initialization and floor/state updates.
 - Arrival beep and repeating emergency/position-unknown alert patterns.
-- Emergency hardware enable gate, software latch, pending-request clearing, and guarded manual reset.
+- Emergency NO push button input (A0 LOW when released, HIGH when pressed), NOT + AND hardware enable gate, software latch, pending-request clearing, and guarded manual reset.
+- Emergency activation while idle and during movement; motor cutoff, no automatic restart after release, and successful movement after manual reset.
 
 ## Not Yet Validated on Physical Hardware
 
