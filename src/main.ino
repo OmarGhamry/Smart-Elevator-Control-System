@@ -12,7 +12,6 @@
 // -----------------------------------------------------------------------------
 
 constexpr uint8_t FLOOR_COUNT = 3;
-constexpr uint8_t PCF8574_ADDRESS = 0x20;
 constexpr unsigned long BUTTON_SCAN_INTERVAL_MS = 20;
 constexpr unsigned long BUTTON_DEBOUNCE_MS = 40;
 constexpr unsigned long POSITION_SCAN_INTERVAL_MS = 20;
@@ -41,19 +40,11 @@ const uint8_t FLOOR_SENSOR_PINS[FLOOR_COUNT] = {10, 11, 12};
 constexpr uint8_t FLOOR_SENSOR_ACTIVE_LEVEL = HIGH;
 
 // -----------------------------------------------------------------------------
-// PCF8574 button mapping
+// Direct button mapping — NO buttons wired between input pins and GND
 // -----------------------------------------------------------------------------
 
-enum ButtonBit : uint8_t {
-  EXTERNAL_FLOOR_1 = 0,
-  EXTERNAL_FLOOR_2 = 1,
-  EXTERNAL_FLOOR_3 = 2,
-  EXTERNAL_FLOOR_4 = 3,
-  INTERNAL_FLOOR_1 = 4,
-  INTERNAL_FLOOR_2 = 5,
-  INTERNAL_FLOOR_3 = 6,
-  INTERNAL_FLOOR_4 = 7
-};
+// Order: external floors 1–3, then internal floors 1–3.
+const uint8_t BUTTON_PINS[6] = {2, 3, 4, 8, A2, A3};
 
 // -----------------------------------------------------------------------------
 // Shared application state
@@ -84,10 +75,9 @@ bool emergencyLatched = false;
 bool internalRequests[FLOOR_COUNT] = {false};
 bool externalRequests[FLOOR_COUNT] = {false};
 
-uint8_t pcf8574RawState = 0xFF;
-uint8_t candidatePcf8574State = 0xFF;
-uint8_t previousPcf8574RawState = 0xFF;
-unsigned long buttonStateChangeMs[8] = {0};
+bool buttonStableHigh[6] = {true, true, true, true, true, true};
+bool buttonCandidateHigh[6] = {true, true, true, true, true, true};
+unsigned long buttonStateChangeMs[6] = {0};
 
 bool floorSensorStates[FLOOR_COUNT] = {false};
 bool candidateFloorSensorStates[FLOOR_COUNT] = {false};
@@ -370,21 +360,16 @@ void clearFloorRequests(uint8_t floorIndex) {
 }
 
 // -----------------------------------------------------------------------------
-// Input Manager — PCF8574 buttons with per-button debouncing
+// Input Manager — six direct NO buttons with per-button debouncing
 // -----------------------------------------------------------------------------
 
-void registerButtonPress(uint8_t buttonBit) {
-  // P3 and P7 are unused in the three-floor configuration.
-  if (buttonBit == 3 || buttonBit == 7) {
-    return;
-  }
-
-  if (buttonBit < 3) {
-    addExternalRequest(buttonBit);
+void registerButtonPress(uint8_t buttonIndex) {
+  if (buttonIndex < 3) {
+    addExternalRequest(buttonIndex);
     Serial.print(F("External request: Floor "));
-    Serial.println(buttonBit + 1);
-  } else {
-    const uint8_t floorIndex = buttonBit - 4;
+    Serial.println(buttonIndex + 1);
+  } else if (buttonIndex < 6) {
+    const uint8_t floorIndex = buttonIndex - 3;
     addInternalRequest(floorIndex);
     Serial.print(F("Internal request: Floor "));
     Serial.println(floorIndex + 1);
@@ -392,35 +377,22 @@ void registerButtonPress(uint8_t buttonBit) {
 }
 
 void readButtons(unsigned long now) {
-  if (Wire.requestFrom(PCF8574_ADDRESS, (uint8_t)1) != 1) {
-    return;
-  }
+  for (uint8_t buttonIndex = 0; buttonIndex < 6; buttonIndex++) {
+    const bool rawIsHigh = (digitalRead(BUTTON_PINS[buttonIndex]) == HIGH);
 
-  pcf8574RawState = Wire.read();
-
-  for (uint8_t buttonBit = 0; buttonBit < 8; buttonBit++) {
-    const uint8_t mask = (uint8_t)(1U << buttonBit);
-    const bool rawIsHigh = (pcf8574RawState & mask) != 0;
-    const bool candidateIsHigh = (candidatePcf8574State & mask) != 0;
-    const bool stableIsHigh = (previousPcf8574RawState & mask) != 0;
-
-    if (rawIsHigh != candidateIsHigh) {
-      if (rawIsHigh) {
-        candidatePcf8574State |= mask;
-      } else {
-        candidatePcf8574State &= (uint8_t)~mask;
-      }
-      buttonStateChangeMs[buttonBit] = now;
+    if (rawIsHigh != buttonCandidateHigh[buttonIndex]) {
+      buttonCandidateHigh[buttonIndex] = rawIsHigh;
+      buttonStateChangeMs[buttonIndex] = now;
     }
 
-    const bool updatedCandidateIsHigh = (candidatePcf8574State & mask) != 0;
-    if (updatedCandidateIsHigh != stableIsHigh &&
-        now - buttonStateChangeMs[buttonBit] >= BUTTON_DEBOUNCE_MS) {
-      if (updatedCandidateIsHigh) {
-        previousPcf8574RawState |= mask;
-      } else {
-        previousPcf8574RawState &= (uint8_t)~mask;
-        registerButtonPress(buttonBit);
+    if (buttonCandidateHigh[buttonIndex] != buttonStableHigh[buttonIndex] &&
+        now - buttonStateChangeMs[buttonIndex] >= BUTTON_DEBOUNCE_MS) {
+      const bool wasHigh = buttonStableHigh[buttonIndex];
+      buttonStableHigh[buttonIndex] = buttonCandidateHigh[buttonIndex];
+
+      // INPUT_PULLUP: a HIGH -> LOW transition means the NO button was pressed.
+      if (wasHigh && !buttonStableHigh[buttonIndex]) {
+        registerButtonPress(buttonIndex);
       }
     }
   }
@@ -798,6 +770,13 @@ void setup() {
     pinMode(FLOOR_SENSOR_PINS[i], INPUT);
   }
 
+  // Configure the six direct NO request buttons (pressed = LOW).
+  for (uint8_t i = 0; i < 6; i++) {
+    pinMode(BUTTON_PINS[i], INPUT_PULLUP);
+    buttonStableHigh[i] = (digitalRead(BUTTON_PINS[i]) == HIGH);
+    buttonCandidateHigh[i] = buttonStableHigh[i];
+  }
+
   Wire.begin();
   lcd.init();
   lcd.backlight();
@@ -806,22 +785,14 @@ void setup() {
   lcd.setCursor(0, 1);
   lcd.print(F("Starting..."));
 
-  Wire.beginTransmission(PCF8574_ADDRESS);
-  Wire.write(0xFF);
-  const uint8_t pcf8574Status = Wire.endTransmission();
-
-  pcf8574RawState = 0xFF;
-  candidatePcf8574State = 0xFF;
-  previousPcf8574RawState = 0xFF;
-
   Serial.begin(9600);
   Serial.println(F("Smart Elevator: startup complete"));
   Serial.println(emergencyLatched ? F("Emergency: ACTIVE") : F("Emergency: NORMAL"));
-  Serial.println(pcf8574Status == 0 ? F("PCF8574: FOUND") : F("PCF8574: NOT FOUND"));
+  Serial.println(F("Direct buttons: READY"));
   Serial.println(F("Motor output: DISABLED"));
 
   const unsigned long now = millis();
-  for (uint8_t i = 0; i < 8; i++) {
+  for (uint8_t i = 0; i < 6; i++) {
     buttonStateChangeMs[i] = now;
   }
   for (uint8_t i = 0; i < FLOOR_COUNT; i++) {
