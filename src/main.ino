@@ -24,7 +24,7 @@ constexpr unsigned long RESET_DEBOUNCE_MS = 40;
 // Arduino Uno pin mapping
 // -----------------------------------------------------------------------------
 
-constexpr uint8_t EMERGENCY_PIN = A0;  // NC switch: HIGH = normal, LOW = pressed
+constexpr uint8_t EMERGENCY_PIN = A0;  // NO switch: LOW = normal, HIGH = pressed
 constexpr uint8_t RESET_PIN = 7;       // NO push button: LOW while pressed
 constexpr uint8_t SPEAKER_PIN   = A1;
 constexpr uint8_t I2C_SDA_PIN = A4;
@@ -526,8 +526,8 @@ void attemptEmergencyReset() {
     return;
   }
 
-  // The emergency NC switch must be released before reset is accepted.
-  if (digitalRead(EMERGENCY_PIN) == LOW) {
+  // The emergency NO switch must be released before reset is accepted.
+  if (digitalRead(EMERGENCY_PIN) == HIGH) {
     Serial.println(F("Reset denied: emergency button is still pressed"));
     return;
   }
@@ -547,8 +547,8 @@ void attemptEmergencyReset() {
 }
 
 void updateSafetyManager(unsigned long now) {
-  // Latch the emergency state. Releasing the NC button does not clear it.
-  if (digitalRead(EMERGENCY_PIN) == LOW && !emergencyLatched) {
+  // Latch the emergency state. Releasing the NO button does not clear it.
+  if (digitalRead(EMERGENCY_PIN) == HIGH && !emergencyLatched) {
     emergencyLatched = true;
 
     // Emergency cancels every pending cabin and hall request.
@@ -786,7 +786,7 @@ void setup() {
   pinMode(RESET_PIN, INPUT_PULLUP);
   resetButtonStableHigh = (digitalRead(RESET_PIN) == HIGH);
   resetButtonCandidateHigh = resetButtonStableHigh;
-  emergencyLatched = (digitalRead(EMERGENCY_PIN) == LOW);
+  emergencyLatched = (digitalRead(EMERGENCY_PIN) == HIGH);
   if (emergencyLatched) {
     elevatorState = ElevatorState::EMERGENCY;
   }
