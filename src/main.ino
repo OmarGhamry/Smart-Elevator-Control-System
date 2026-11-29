@@ -18,6 +18,7 @@ constexpr unsigned long POSITION_SCAN_INTERVAL_MS = 20;
 constexpr unsigned long SENSOR_DEBOUNCE_MS = 30;
 constexpr unsigned long POSITION_STARTUP_CHECK_MS = 50;
 constexpr unsigned long RESET_DEBOUNCE_MS = 40;
+constexpr unsigned long INTERMEDIATE_FLOOR_STOP_MS = 2000;
 
 // -----------------------------------------------------------------------------
 // Arduino Uno pin mapping
@@ -72,6 +73,8 @@ Direction currentDirection = Direction::STOPPED;
 ElevatorState elevatorState = ElevatorState::POSITION_UNKNOWN;
 bool positionKnown = false;
 bool emergencyLatched = false;
+bool floorStopDelayActive = false;
+unsigned long floorStopDelayStartedMs = 0;
 
 bool internalRequests[FLOOR_COUNT] = {false};
 bool externalRequests[FLOOR_COUNT] = {false};
@@ -541,6 +544,7 @@ void updateSafetyManager(unsigned long now) {
   if (emergencyLatched) {
     analogWrite(MOTOR_ENA_PIN, 0);
     elevatorState = ElevatorState::EMERGENCY;
+    floorStopDelayActive = false;
   }
 
   // Debounce the normally-open reset button (INPUT_PULLUP).
@@ -640,7 +644,8 @@ uint8_t findNextRequestedFloor() {
 }
 
 void updateScheduling() {
-  if (emergencyLatched || elevatorState == ElevatorState::EMERGENCY) {
+  if (emergencyLatched || elevatorState == ElevatorState::EMERGENCY ||
+      floorStopDelayActive) {
     return;
   }
 
@@ -703,6 +708,19 @@ void updateElevatorController() {
     return;
   }
 
+  // Hold the cabin at an intermediate requested floor without blocking the
+  // main loop, so safety, buttons, and sensors remain responsive.
+  if (floorStopDelayActive) {
+    stopMotor();
+
+    if (millis() - floorStopDelayStartedMs < INTERMEDIATE_FLOOR_STOP_MS) {
+      return;
+    }
+
+    floorStopDelayActive = false;
+    Serial.println(F("Intermediate floor stop complete"));
+  }
+
   if (!positionKnown || currentFloor < 1 || currentFloor > FLOOR_COUNT) {
     stopMotor();
     targetFloor = 0;
@@ -722,6 +740,14 @@ void updateElevatorController() {
     Serial.print(F("Target reached: Floor "));
     Serial.println(currentFloor);
     requestArrivalBeep();
+
+    // Pause for two seconds only when another floor request is still pending.
+    if (hasRequests()) {
+      floorStopDelayActive = true;
+      floorStopDelayStartedMs = millis();
+      Serial.println(F("Intermediate floor stop: 2 seconds"));
+    }
+
     return;
   }
 
