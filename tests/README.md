@@ -1,49 +1,43 @@
-# Tests
+# Proteus Integration Tests
 
-Record each test's setup, inputs, expected result, actual result, and pass/fail status. Test modules independently before full integration.
+This file records the end-to-end scenarios run on the current three-floor firmware in Proteus. Results below are based on the observed simulation behavior.
 
-## Request and Scheduling Tests
+## Completed System Scenarios
 
-- No pending requests: elevator remains stopped in IDLE.
-- A request is made for the current floor.
-- A request is made above the current floor.
-- A request is made below the current floor.
-- Multiple requests are queued before movement starts.
-- Requests exist both ahead of and behind the current direction.
-- Scheduler serves requests in the agreed order (LOOK is a candidate until approved).
-- A request is not cleared before arrival is physically confirmed.
+| ID | Scenario | Expected behavior | Observed result |
+|---|---|---|---|
+| T01 | Startup at Floor 1 with its sensor active | LCD shows Floor 1 and IDLE; motor remains stopped | PASS |
+| T02 | Single request from Floor 1 to Floor 3 | Move UP, pass Floor 2, stop at Floor 3, return to IDLE, play arrival beep | PASS |
+| T03 | Add a Floor 3 request while travelling from Floor 3 toward Floor 1 | Complete the Floor 1 request first, then travel back to Floor 3 | PASS |
+| T04 | Leave the elevator idle, then request Floor 2 | Remain stopped while idle; accept and complete the new request | PASS |
+| T05 | Queue Floor 1 and Floor 3 requests while at Floor 2 | Serve Floor 1 first, then Floor 3 | PASS |
+| T06 | From Floor 3, queue an internal Floor 2 request and an external Floor 1 request | Continue DOWN and serve Floor 2 before Floor 1 | PASS |
+| T07 | Activate emergency while idle and during movement | Motor stops immediately through the hardware gate; LCD shows EMERGENCY; pending requests are cleared; releasing the NO button does not resume motion; manual reset is required; normal floor requests work again after reset | PASS |
+| T08 | Restart with all floor sensors inactive, then request Floor 3 | Show POSITION UNKNOWN and keep motor stopped; request must not cause movement until a floor sensor confirms position | PASS |
 
-## Movement and Position Tests
+### T08 Recovery Observation
 
-- Motor moves upward when commanded.
-- Motor moves downward when commanded.
-- Stop command stops the motor as expected.
-- Each of the four floor sensors is detected correctly.
-- Cabin stops at each floor without overshooting.
-- Startup position is established using the agreed homing procedure.
-- Loss or implausible combination of floor sensor signals causes a safe fault response.
+During T08, the Floor 3 request did not start movement while all sensors were inactive. When the Floor 1 sensor was subsequently activated, the controller recognized Floor 1 and changed to `MOVING UP` to serve the pending Floor 3 request.
 
-## Safety Tests
+## Previously Verified Individual Behaviors
 
-- Emergency stop interrupts motion and prevents restart until safely reset.
-- Upper travel limit prevents further upward travel.
-- Lower travel limit prevents further downward travel.
-- A disconnected/stuck sensor is handled according to the fault policy.
-- Power interruption and restart do not cause uncontrolled movement.
+- Motor direction and PWM operation.
+- PCF8574 request inputs and active-LOW button behavior.
+- Three floor sensor inputs and active-HIGH detection.
+- LCD initialization and floor/state updates.
+- Arrival beep and repeating emergency/position-unknown alert patterns.
+- Emergency NO push button input (A0 LOW when released, HIGH when pressed), NOT + AND hardware enable gate, software latch, pending-request clearing, and guarded manual reset.
+- Emergency activation while idle and during movement; motor cutoff, no automatic restart after release, and successful movement after manual reset.
 
-## User Interface Tests
+## Not Yet Validated on Physical Hardware
 
-- Each button maps to the correct floor/request.
-- Multiple button presses are retained.
-- Display shows correct floor, direction, and state.
-- Display returns to IDLE when all requests are served.
+- Actual motor speed, torque, current, and thermal behavior under load.
+- Sensor range, mounting alignment, and response time.
+- Mechanical stability, guide rails, lift line/drum, braking, and retention.
+- Independent upper/lower travel limits.
+- Power interruption and restart behavior on the physical build.
+- Physical emergency-stop design and all electrical safety requirements.
 
-## Mechanical / End-to-End Tests
+## Test Safety
 
-- Cabin travels through the full shaft without binding.
-- Guide rails prevent excessive swinging.
-- Lift line/belt remains attached and does not slip.
-- Test with empty cabin, then increase payload gradually within a documented safe test limit.
-- Repeat full travel cycles and inspect motor, driver, wiring, and gearbox temperature.
-
-Never test by placing hands beneath a suspended cabin. Secure the shaft and provide a mechanical catch/support during early load tests.
+Proteus PASS results do not certify the physical prototype. Before physical movement tests, secure the shaft and cabin, provide a mechanical catch/support, keep hands clear of the suspended load, and validate power and driver ratings. Never test with a person or body part beneath a suspended cabin.

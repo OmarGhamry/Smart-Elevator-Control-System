@@ -2,50 +2,65 @@
 
 ## Purpose
 
-Build a small, working smart elevator model for the Computer Organization course. The model demonstrates request handling, scheduling, position sensing, bidirectional motor control, and safety handling.
+Build a three-floor smart elevator model for the Computer Organization course. The project demonstrates request input and storage, direction-based scheduling, floor sensing, bidirectional motor control, LCD status output, audio alerts, and emergency handling.
 
-## Current Scope
+## Current Validated Proteus Simulation
 
-- One cabin serving **four floors**.
-- Cardboard structure and lightweight cardboard cabin.
-- Approximate vertical height: **80 cm** (the team must confirm whether this is total structure height or Floor 1-to-Floor 4 travel).
-- ESP32-S 38-pin as the planned main controller.
-- One reversible DC motor with a suitable gearbox, driven through an H-bridge.
-- Physical floor-position sensing.
-- Request buttons and a status display.
-- Emergency stop and upper/lower travel-limit protection.
-- **No door mechanism:** the cabin is treated as a single block; door opening/closing is not modeled.
+- Three floors.
+- Arduino Uno R3 controller.
+- Three IR obstacle-sensor models, one per floor; active-HIGH detection.
+- Six request buttons: three external hall calls and three internal cabin destinations.
+- PCF8574 I2C expander at address 0x20.
+- L298 H-bridge Proteus module and reversible DC motor.
+- 16x2 I2C LCD at address 0x27.
+- Speaker on A1 for audible alerts.
+- Normally-closed emergency button on A0; HIGH normally and LOW when pressed.
+- Hardware AND gate forces motor enable low when emergency is pressed.
+- NO manual reset button on D7 using INPUT_PULLUP.
+- No automatic door mechanism.
 
-## High-Level Operating Cycle
+## Current Pin Map
 
-1. Initialize inputs, outputs, display, and safety signals.
-2. Establish or verify the cabin's current position (homing strategy TBD).
-3. Read and validate new floor requests.
-4. Store pending requests.
-5. Check emergency and travel-limit conditions.
-6. Scheduler selects the next destination.
-7. Motor controller moves the cabin in the selected direction.
-8. Floor sensor confirms arrival; motor is stopped.
-9. Update the current floor and display; clear the served request.
-10. Repeat until no requests remain, then remain idle.
+| Pin | Function |
+|---|---|
+| A0 | Emergency signal |
+| A1 | Speaker |
+| A4/A5 | Shared I2C SDA/SCL for PCF8574 and LCD |
+| D5/D6 | L298 motor direction inputs |
+| D7 | Manual reset button |
+| D9 | L298 ENA through emergency AND gate |
+| D10/D11/D12 | Floor 1/Floor 2/Floor 3 IR sensors |
 
-## Current Hardware Candidates (Not Yet Approved)
+See [../hardware/wiring-and-pinout.md](../hardware/wiring-and-pinout.md) for full wiring details.
 
-- ESP32-S 38-pin development board.
-- TT 3–6V DC geared motor as a low-cost candidate for a very light model.
-- A higher-torque metal-geared DC motor (for example, a JGB37-520 variant) as an alternative if the load and test results require it.
-- H-bridge such as DRV8833 or TB6612FNG only if its voltage/current ratings suit the selected motor.
-- Limit switches or Hall sensors for floor detection.
-- External motor power supply selected from motor specifications.
+## Request Button Mapping
 
-Do not purchase based only on nominal voltage or advertised stall torque. First estimate cabin plus payload mass, drum radius, friction, required speed, motor current, and driver thermal/current limits.
+- PCF8574 P0-P2: external calls for Floors 1-3.
+- PCF8574 P4-P6: internal destinations for Floors 1-3.
+- P3 and P7 are unused.
+- Buttons are active LOW.
 
-## Assumptions to Confirm
+## Operating Cycle
 
-- Exact floor spacing and what the 80 cm measurement represents.
-- Cabin dimensions and maximum payload.
-- Mechanical lift method and safe cabin guidance/retention.
-- Motor, gearbox, driver, supply, and sensor models.
-- Button arrangement and scheduling policy.
-- Homing and fault recovery behavior.
-- Final demonstration and course requirements.
+1. Initialize the motor output in the stopped state and initialize the I/O devices.
+2. Start in `POSITION_UNKNOWN` until exactly one floor sensor establishes position.
+3. Scan the six active buttons and capture debounced press events.
+4. Store internal and external requests independently.
+5. Monitor the emergency input continuously and latch emergency when activated.
+6. When position is known and no emergency is active, ask the scheduler for the next destination.
+7. Drive the motor in the selected direction.
+8. Stop when the target-floor sensor confirms arrival.
+9. Update the current floor, LCD, and request state.
+10. Continue servicing requests until none remain, then stay in `IDLE`.
+
+## Audio and Display Behavior
+
+- LCD row 1 shows the confirmed floor, or `Floor: --` when unknown.
+- LCD row 2 shows `POSITION UNKNOWN`, `IDLE`, `MOVING UP`, `MOVING DOWN`, or `EMERGENCY`.
+- Arrival notification: 1500 Hz for 150 ms.
+- Emergency alert: repeating 1000 Hz pattern (120 ms ON / 120 ms OFF).
+- Position-unknown alert: repeating 600 Hz pattern (300 ms ON / 700 ms OFF).
+
+## Limitations and Next Validation
+
+Proteus tests validate the configured simulation models and firmware logic, not real sensor range/timing, motor inertia, mechanical alignment, load capacity, braking, current limits, or physical safety. The physical prototype must be tested separately with secure mechanical retention and independent travel-limit protection. It must never be operated as a passenger elevator.

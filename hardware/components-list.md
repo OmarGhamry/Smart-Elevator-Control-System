@@ -1,86 +1,70 @@
-# Hardware Plan and Preliminary Bill of Materials
+# Hardware Components — Current Proteus Prototype
 
-This is a planning checklist, **not an approved purchase order**. Confirm dimensions, cabin mass, payload, lift geometry, motor current, and driver ratings before buying parts.
+This list describes the three-floor simulation currently integrated and tested in Proteus. It is not a final bill of materials for the physical prototype.
 
-## Available Boards
+## Components
 
-| Component | Status | Notes |
+| Component | Qty | Role / configuration |
+|---|---:|---|
+| Arduino Uno R3 | 1 | Main simulation controller |
+| L298 module (TheEngineeringProjects model) | 1 | H-bridge motor driver |
+| Reversible DC motor | 1 | Cabin movement |
+| IR obstacle sensor (Proteus model) | 3 | One sensor per floor; output active HIGH |
+| PCF8574 | 1 | Request-button input expander; I2C address 0x20 |
+| External request push buttons | 3 | Hall calls for Floors 1–3 |
+| Internal request push buttons | 3 | Cabin destinations for Floors 1–3 |
+| 16x2 I2C LCD | 1 | Floor and state display; I2C address 0x27 |
+| Emergency NO push button | 1 | Active-high emergency input on A0; connected to +5V when pressed |
+| Manual reset NO push button | 1 | Reset input on D7, INPUT_PULLUP |
+| NOT gate | 1 | Inverts the active-HIGH emergency signal to an active-LOW motor-inhibit signal |
+| AND gate | 1 | Hardware motor-enable gate for emergency stop |
+| Speaker | 1 | Audible alerts on A1 |
+| Pull-down resistor | 1 | 10kΩ between A0 emergency signal node and GND |
+| Wiring / common ground | As required | Signal and power interconnection |
+
+## Arduino Uno Pin Assignment
+
+| Arduino pin | Connected component | Notes |
 |---|---|---|
-| ESP32-S, 38-pin | Available | Planned main controller |
-| Arduino Uno | Available | Backup/test option; no need to use both unless a clear reason emerges |
+| A0 | Emergency signal | NO switch; LOW normal, HIGH emergency; 10kΩ pull-down to GND |
+| A1 | Speaker | tone()/noTone() output |
+| A4 | I2C SDA | PCF8574 + LCD |
+| A5 | I2C SCL | PCF8574 + LCD |
+| D5 | L298 IN1 | Motor direction |
+| D6 | L298 IN2 | Motor direction |
+| D7 | Reset button | NO to GND; INPUT_PULLUP |
+| D9 | L298 ENA via AND gate | PWM enable |
+| D10 | Floor 1 IR sensor | Active HIGH |
+| D11 | Floor 2 IR sensor | Active HIGH |
+| D12 | Floor 3 IR sensor | Active HIGH |
 
-## Main Hardware
+## PCF8574 Button Mapping
 
-| Component | Quantity (initial estimate) | Purpose | Selection notes |
-|---|---:|---|---|
-| DC geared motor | 1 | Raise/lower cabin | Compare TT 3–6V and metal-geared alternatives after load/torque test |
-| H-bridge motor driver | 1 | Reverse motor direction and control speed with PWM | Must support motor voltage and stall current with thermal margin |
-| Regulated motor power supply | 1 | Power motor/driver | Choose voltage/current from final motor datasheet and measured load |
-| Floor-position sensors | 4 (provisional) | Detect arrival at each floor | Limit switches or Hall sensors; placement and logic TBD |
-| Upper/lower travel-limit switches | 2 (recommended) | Independent end-of-travel protection | Should stop motion in the unsafe direction |
-| Emergency-stop switch | 1 | Stop motion during emergency | Prefer normally-closed physical circuit interrupting motor enable/power |
-| Push buttons | TBD | Cabin destination and/or hall calls | Quantity depends on agreed interface |
-| LCD 16x2 with I2C (optional) | 1 | Show floor, direction, and state | Can be replaced by LEDs/serial output if budget or pins are limited |
-| Wires, connectors, breadboard/perfboard | As needed | Wiring and assembly | Use secure connections for motor current |
-| Mechanical guide rails | 2 | Guide cabin vertically | Smooth, parallel rails reduce binding |
-| Lift line/belt and drum/pulley | 1 set | Transfer motor motion to cabin | Drum radius affects force and speed |
-| Cardboard / foam board / supports | As needed | Four-floor model and cabin | Reinforce motor mount and shaft structure |
-| Mechanical catch/support | 1 | Prevent cabin drop during tests | Important during early load testing |
+| Port | Button |
+|---|---|
+| P0 | External call — Floor 1 |
+| P1 | External call — Floor 2 |
+| P2 | External call — Floor 3 |
+| P3 | Unused |
+| P4 | Internal destination — Floor 1 |
+| P5 | Internal destination — Floor 2 |
+| P6 | Internal destination — Floor 3 |
+| P7 | Unused |
 
-## Motor Candidates
+Buttons are active LOW: each active input is connected to GND when pressed. The firmware writes 0xFF before reading the PCF8574 inputs.
 
-### Candidate A — TT 3–6V DC Geared Motor
+## I2C Addresses
 
-- Low-cost, compact, and geared; suitable for initial experiments with a very light model.
-- Usually uses a plastic gearbox and commonly has no encoder.
-- Exact speed, torque, and stall current vary by supplier and version.
-- Do not assume a published stall torque is a safe continuous operating torque.
+- PCF8574: `0x20`.
+- 16x2 LCD: `0x27`.
+- Both share SDA=A4 and SCL=A5 on the Arduino Uno.
 
-### Candidate B — Metal-Geared DC Motor (for example, a JGB37-520 variant)
+## Power and Physical-Hardware Notes
 
-- Larger and generally more mechanically robust.
-- Some versions include an encoder; verify the exact listing.
-- Available gear ratios and output speeds vary significantly.
-- May require a different driver and higher-current supply.
+- Confirm logic and motor supply ratings against the exact selected driver and motor before building.
+- Use a common reference ground where required by the driver.
+- The Proteus L298 library model has model-specific terminals; do not assume every hidden/extra pin maps identically to a commercial L298N breakout.
+- The physical circuit requires suitable current limiting, decoupling, wire sizing, mechanical retention, braking, and independent safety design.
+- Motor model, rated/stall current, motor supply, mechanical load, travel-limit protection, and final physical safety design remain to be validated.
 
-### Motor Selection Checklist
-
-Before approval, record:
-- Exact model / supplier datasheet.
-- Rated voltage and rated output speed.
-- Rated torque (not only stall torque).
-- Stall current.
-- Gearbox type and gear ratio.
-- Drum radius and lift arrangement.
-- Measured empty cabin mass and target payload.
-- Test result lifting the intended load repeatedly without overheating or slipping.
-
-## H-Bridge Selection Checklist
-
-DRV8833 and TB6612FNG are possible candidates for small DC motors, **not automatic selections**. Check:
-- Motor supply voltage range.
-- Continuous current per channel.
-- Peak/stall current capability and duration.
-- Thermal performance of the actual breakout board.
-- Logic input compatibility with ESP32 3.3V signals.
-- Required PWM frequency and standby/enable behavior.
-
-Avoid selecting a driver based only on the current printed in a product title. The final motor's stall current and the board's real thermal capability matter.
-
-## Power and Wiring Notes
-
-- Never connect the motor directly to an ESP32 GPIO pin.
-- Use a suitable external motor supply; do not power the motor from the ESP32 3.3V pin.
-- Connect grounds as required by the chosen driver and circuit design.
-- Keep motor-current wiring separate from sensitive sensor wiring where practical.
-- Add appropriate decoupling and follow the driver's datasheet.
-- The emergency stop should provide a physical safe stop path; firmware alone is not sufficient.
-
-## Purchase Gate
-
-Do not place the final order until the team has:
-1. Measured the cabin and estimated the maximum payload.
-2. Chosen the mechanical lift geometry and drum radius.
-3. Tested the candidate motor with a secured test rig.
-4. Verified motor current and driver ratings.
-5. Agreed on sensor count, button layout, and power requirements.
+The current simulation must not be treated as a certified elevator controller or operated as a passenger elevator.
