@@ -381,8 +381,8 @@ void registerButtonPress(uint8_t buttonIndex) {
   // Ignore repeated requests for the floor that has just been served while
   // the cabin is still there. Once another floor is detected, new requests
   // for the previously served floor are accepted normally.
-  if (currentFloorJustServed && requestedFloor == currentFloor) {
-    Serial.print(F("Request ignored: cabin is still at served Floor "));
+  if (floorStopDelayActive && requestedFloor == currentFloor) {
+    Serial.print(F("Request ignored: cabin is serving Floor "));
     Serial.println(requestedFloor);
     return;
   }
