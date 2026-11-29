@@ -24,6 +24,7 @@ constexpr unsigned long RESET_DEBOUNCE_MS = 40;
 // -----------------------------------------------------------------------------
 
 constexpr uint8_t EMERGENCY_PIN = A0;  // NO switch: LOW = normal, HIGH = pressed
+constexpr uint8_t EMERGENCY_LED_PIN = 13;  // Red LED: ON while emergency is latched
 constexpr uint8_t RESET_PIN = 7;       // NO push button: LOW while pressed
 constexpr uint8_t SPEAKER_PIN   = A1;
 constexpr uint8_t I2C_SDA_PIN = A4;
@@ -560,6 +561,9 @@ void updateSafetyManager(unsigned long now) {
       attemptEmergencyReset();
     }
   }
+
+  // Keep the red LED synchronized with the latched emergency state.
+  digitalWrite(EMERGENCY_LED_PIN, emergencyLatched ? HIGH : LOW);
 }
 
 // -----------------------------------------------------------------------------
@@ -759,6 +763,8 @@ void setup() {
   resetButtonStableHigh = (digitalRead(RESET_PIN) == HIGH);
   resetButtonCandidateHigh = resetButtonStableHigh;
   emergencyLatched = (digitalRead(EMERGENCY_PIN) == HIGH);
+  pinMode(EMERGENCY_LED_PIN, OUTPUT);
+  digitalWrite(EMERGENCY_LED_PIN, emergencyLatched ? HIGH : LOW);
   if (emergencyLatched) {
     elevatorState = ElevatorState::EMERGENCY;
   }
