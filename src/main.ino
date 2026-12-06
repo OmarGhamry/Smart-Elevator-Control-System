@@ -135,10 +135,6 @@ bool positionUnknownBeepInitialized = false;
 bool positionUnknownBeepActive = false;
 unsigned long positionUnknownBeepChangedMs = 0;
 
-void requestArrivalBeep() {
-  arrivalBeepPending = true;
-}
-
 void updateAudioManager(unsigned long now) {
   // Emergency audio has the highest priority and overrides all other sounds.
   if (emergencyLatched || elevatorState == ElevatorState::EMERGENCY) {
@@ -297,7 +293,6 @@ enum class MotorRotation : uint8_t {
   CLOCKWISE,
   COUNTERCLOCKWISE
 };
-void setMotorRotation(MotorRotation rotation);
 // PROVISIONAL mapping for Proteus integration.
 // Confirm the real UP/DOWN relationship on the physical pulley before hardware use.
 constexpr MotorRotation UP_MOTOR_ROTATION = MotorRotation::COUNTERCLOCKWISE;
@@ -331,18 +326,6 @@ void setMotorRotation(MotorRotation rotation) {
 // -----------------------------------------------------------------------------
 // Request Manager — stores and clears floor requests
 // -----------------------------------------------------------------------------
-
-void addInternalRequest(uint8_t floorIndex) {
-  if (floorIndex < FLOOR_COUNT) {
-    internalRequests[floorIndex] = true;
-  }
-}
-
-void addExternalRequest(uint8_t floorIndex) {
-  if (floorIndex < FLOOR_COUNT) {
-    externalRequests[floorIndex] = true;
-  }
-}
 
 bool hasRequests() {
   for (uint8_t floorIndex = 0; floorIndex < FLOOR_COUNT; floorIndex++) {
@@ -394,11 +377,11 @@ void registerButtonPress(uint8_t buttonIndex) {
   }
 
   if (buttonIndex < 3) {
-    addExternalRequest(floorIndex);
+    externalRequests[floorIndex] = true;
     Serial.print(F("External request: Floor "));
     Serial.println(requestedFloor);
   } else {
-    addInternalRequest(floorIndex);
+    internalRequests[floorIndex] = true;
     Serial.print(F("Internal request: Floor "));
     Serial.println(requestedFloor);
   }
@@ -818,7 +801,7 @@ void updateElevatorController() {
 
     Serial.print(F("Target reached: Floor "));
     Serial.println(currentFloor);
-    requestArrivalBeep();
+    arrivalBeepPending = true;
 
     // Pause for two seconds only when another floor request is still pending.
     if (hasRequests()) {
