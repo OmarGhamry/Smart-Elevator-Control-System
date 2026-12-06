@@ -29,8 +29,6 @@ constexpr uint8_t EMERGENCY_PIN = A0;  // NO switch: LOW = normal, HIGH = presse
 constexpr uint8_t EMERGENCY_LED_PIN = 13;  // Red LED: ON while emergency is latched
 constexpr uint8_t RESET_PIN = 7;       // NO push button: LOW while pressed
 constexpr uint8_t SPEAKER_PIN   = A1;
-constexpr uint8_t I2C_SDA_PIN = A4;
-constexpr uint8_t I2C_SCL_PIN = A5;
 
 LiquidCrystal_I2C lcd(0x27, 16, 2);
 
@@ -68,7 +66,7 @@ enum class Direction : int8_t {
   UP = 1
 };
 
-// Floors are numbered 1..4. Zero means that the position is unknown.
+// Floors are numbered 1..3. Zero means that the position is unknown.
 uint8_t currentFloor = 0;
 uint8_t targetFloor = 0;
 Direction currentDirection = Direction::STOPPED;
@@ -98,7 +96,6 @@ unsigned long positionStartupCheckMs = 0;
 unsigned long lastButtonScanMs = 0;
 unsigned long lastPositionScanMs = 0;
 unsigned long lastSchedulingUpdateMs = 0;
-unsigned long lastAudioUpdateMs = 0;
 
 bool resetButtonStableHigh = true;
 bool resetButtonCandidateHigh = true;
@@ -430,7 +427,7 @@ void readButtons(unsigned long now) {
 }
 
 // -----------------------------------------------------------------------------
-// Position Manager — four IR floor sensors
+// Position Manager — three IR floor sensors
 // -----------------------------------------------------------------------------
 
 void readFloorSensors(unsigned long now) {
@@ -919,7 +916,6 @@ void setup() {
   lastButtonScanMs = now;
   lastPositionScanMs = now;
   lastSchedulingUpdateMs = now;
-  lastAudioUpdateMs = now;
 }
 
 void updateSensorTimeout(unsigned long now) {
