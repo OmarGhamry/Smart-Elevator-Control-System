@@ -255,9 +255,6 @@ void updateDisplay() {
       case ElevatorState::MOVING_DOWN:
         snprintf(line2, sizeof(line2), "MOVING DOWN");
         break;
-      case ElevatorState::EMERGENCY:
-        snprintf(line2, sizeof(line2), "EMERGENCY");
-        break;
       case ElevatorState::SENSOR_ERROR:
         snprintf(line2, sizeof(line2), "SENSOR ERROR");
         break;
