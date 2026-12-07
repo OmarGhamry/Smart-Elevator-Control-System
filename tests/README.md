@@ -56,6 +56,8 @@ The following sketches are independent of `src/main.ino`. Upload only the sketch
 | Buttons | [buttons_test.ino](buttons_test/buttons_test.ino) | Verify the six external/internal request buttons |
 | LCD | [lcd_test.ino](lcd_test/lcd_test.ino) | Verify the 16x2 I2C LCD at address 0x27 |
 | Emergency / Reset | [emergency_test.ino](emergency_test/emergency_test.ino) | Verify emergency and reset input wiring and the D13 indicator latch |
+| Power / wiring | [Power and Wiring Check](power_wiring_check/README.md) | Pre-power checklist for supplies, common ground, pins and safe setup |
+| Integration | [Staged Hardware Integration Test](integration_test/README.md) | Combine components gradually after individual tests pass |
 
 ### Pin Reference
 
