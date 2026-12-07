@@ -41,3 +41,43 @@ During T08, the Floor 3 request did not start movement while all sensors were in
 ## Test Safety
 
 Proteus PASS results do not certify the physical prototype. Before physical movement tests, secure the shaft and cabin, provide a mechanical catch/support, keep hands clear of the suspended load, and validate power and driver ratings. Never test with a person or body part beneath a suspended cabin.
+
+
+---
+
+## Standalone Physical Hardware Tests
+
+The following sketches are independent of `src/main.ino`. Upload only the sketch for the component currently being tested.
+
+| Test | Sketch | Purpose |
+|---|---|---|
+| Motor driver | [motor_driver_test.ino](motor_driver_test/motor_driver_test.ino) | Manually test L298N direction, enable, stop, and PWM using Serial Monitor commands |
+| Floor IR sensors | [ir_sensors_test.ino](ir_sensors_test/ir_sensors_test.ino) | Read all three floor sensors and report active sensors |
+| Buttons | [buttons_test.ino](buttons_test/buttons_test.ino) | Verify the six external/internal request buttons |
+| LCD | [lcd_test.ino](lcd_test/lcd_test.ino) | Verify the 16x2 I2C LCD at address 0x27 |
+| Emergency / Reset | [emergency_test.ino](emergency_test/emergency_test.ino) | Verify emergency and reset input wiring and the D13 indicator latch |
+
+### Pin Reference
+
+| Component | Arduino pin(s) | Expected input behavior |
+|---|---|---|
+| L298N IN1 / IN2 / ENA | D5 / D6 / D9 | Motor outputs |
+| Floor 1 / 2 / 3 sensors | D10 / D11 / D12 | Active LOW |
+| External buttons 1 / 2 / 3 | D2 / D3 / D4 | INPUT_PULLUP; pressed LOW |
+| Internal buttons 1 / 2 / 3 | D8 / A2 / A3 | INPUT_PULLUP; pressed LOW |
+| LCD SDA / SCL | A4 / A5 | I2C, address 0x27 |
+| Emergency NO switch | A0 | LOW released, HIGH pressed |
+| Reset NO button | D7 | INPUT_PULLUP; pressed LOW |
+| Emergency indicator LED | D13 | HIGH while latched |
+
+### Before Physical Testing
+
+- Disconnect the motor mechanism or securely support the cabin and load before testing motor direction.
+- Start motor tests at PWM 100 and use short manual commands.
+- Confirm the motor supply voltage/current ratings and driver wiring; Arduino GND and driver GND must share a common reference.
+- Never power the motor from an Arduino GPIO pin or the Arduino 5V pin.
+- Keep hands clear of moving parts and never stand beneath a suspended cabin.
+- The emergency sketch is an input/latch diagnostic only. It is not a safety-rated emergency stop and does not cut motor power.
+- Record each test as PASS / FAIL and note the observed behavior before moving to the next test.
+
+These sketches use the pin assignments and input polarities currently defined in `src/main.ino`. If the physical wiring changes, update the test sketch and pin reference together.
