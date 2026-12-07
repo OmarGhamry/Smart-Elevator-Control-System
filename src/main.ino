@@ -10,7 +10,7 @@
 constexpr uint8_t FLOOR_COUNT = 3, BUTTON_COUNT = 6;
 constexpr unsigned long BUTTON_SCAN_INTERVAL_MS = 20, BUTTON_DEBOUNCE_MS = 40,
                         POSITION_SCAN_INTERVAL_MS = 20, SENSOR_DEBOUNCE_MS = 30,
-                        POSITION_STARTUP_CHECK_MS = 50, RESET_DEBOUNCE_MS = 40,
+                        RESET_DEBOUNCE_MS = 40,
                         INTERMEDIATE_FLOOR_STOP_MS = 2000,
                         MAX_FLOOR_TO_FLOOR_TRAVEL_MS = 5000,
                         SCHEDULING_INTERVAL_MS = 100;
@@ -61,7 +61,6 @@ bool floorSensorStates[FLOOR_COUNT] = {false};
 bool candidateFloorSensorStates[FLOOR_COUNT] = {false};
 unsigned long floorSensorChangeMs[FLOOR_COUNT] = {0};
 bool positionSensorsInitialized = false;
-unsigned long positionStartupCheckMs = 0;
 
 unsigned long lastButtonScanMs = 0, lastPositionScanMs = 0, lastSchedulingUpdateMs = 0;
 
@@ -264,12 +263,10 @@ void readButtons(unsigned long now) {
 }
 
 void readFloorSensors(unsigned long now) {
-  bool allSensorsStable = true;
-
   for (uint8_t i = 0; i < FLOOR_COUNT; i++) {
     const bool raw = (digitalRead(FLOOR_SENSOR_PINS[i]) == FLOOR_SENSOR_ACTIVE_LEVEL);
 
-    // After startup calibration, only an inactive -> active change is a newly reached floor.
+    // Debounce sensor changes during normal operation.
     if (debounce(raw, candidateFloorSensorStates[i], floorSensorStates[i], floorSensorChangeMs[i],
                  SENSOR_DEBOUNCE_MS, now) &&
         positionSensorsInitialized && floorSensorStates[i]) {
@@ -277,30 +274,21 @@ void readFloorSensors(unsigned long now) {
       if (newFloor != currentFloor) currentFloorJustServed = false;
       currentFloor = newFloor;
       positionKnown = true;
-      if (travelWatchActive) travelSegmentStartedMs = now;  // fresh floor-to-floor segment
+      if (travelWatchActive) travelSegmentStartedMs = now;
       Serial.print(F("Position detected: Floor "));
       Serial.println(currentFloor);
     }
-
-    if (candidateFloorSensorStates[i] != floorSensorStates[i]) allSensorsStable = false;
   }
 
-  // At startup, wait for all sensors to settle, then accept exactly one active sensor.
-  if (!positionSensorsInitialized && allSensorsStable && now - positionStartupCheckMs >= POSITION_STARTUP_CHECK_MS) {
+  // Recover position if startup had zero or multiple active sensors and readings later become valid.
+  if (positionSensorsInitialized && !positionKnown) {
     uint8_t detectedFloor;
-    const uint8_t count = countActiveSensors(detectedFloor);
-    positionKnown = (count == 1);
-    currentFloor = positionKnown ? detectedFloor : 0;
-
-    if (positionKnown) {
-      Serial.print(F("Initial position: Floor "));
+    if (countActiveSensors(detectedFloor) == 1) {
+      currentFloor = detectedFloor;
+      positionKnown = true;
+      Serial.print(F("Position detected: Floor "));
       Serial.println(currentFloor);
-    } else {
-      Serial.print(F("Initial position: UNKNOWN ("));
-      Serial.print(count == 0 ? F("no floor sensor active") : F("multiple floor sensors active"));
-      Serial.println(')');
     }
-    positionSensorsInitialized = true;
   }
 }
 
@@ -581,8 +569,29 @@ void setup() {
 
   const unsigned long now = millis();
   for (uint8_t i = 0; i < BUTTON_COUNT; i++) buttonStateChangeMs[i] = now;
-  for (uint8_t i = 0; i < FLOOR_COUNT; i++) floorSensorChangeMs[i] = now;
-  positionStartupCheckMs = resetButtonChangeMs = now;
+  for (uint8_t i = 0; i < FLOOR_COUNT; i++) {
+    const bool active = (digitalRead(FLOOR_SENSOR_PINS[i]) == FLOOR_SENSOR_ACTIVE_LEVEL);
+    floorSensorStates[i] = candidateFloorSensorStates[i] = active;
+    floorSensorChangeMs[i] = now;
+  }
+
+  // Read the initial position immediately; no startup calibration wait.
+  uint8_t detectedFloor;
+  const uint8_t activeCount = countActiveSensors(detectedFloor);
+  positionKnown = (activeCount == 1);
+  currentFloor = positionKnown ? detectedFloor : 0;
+  positionSensorsInitialized = true;
+
+  if (positionKnown) {
+    Serial.print(F("Initial position: Floor "));
+    Serial.println(currentFloor);
+  } else if (activeCount == 0) {
+    Serial.println(F("NO FLOOR SENSOR ACTIVE"));
+  } else {
+    Serial.println(F("MULTIPLE FLOOR SENSORS ACTIVE"));
+  }
+
+  resetButtonChangeMs = now;
   lastButtonScanMs = lastPositionScanMs = lastSchedulingUpdateMs = now;
 }
 
