@@ -9,7 +9,7 @@
 // ---------------------------- Configuration ----------------------------
 constexpr uint8_t FLOOR_COUNT = 3, BUTTON_COUNT = 6;
 constexpr unsigned long BUTTON_SCAN_INTERVAL_MS = 20, BUTTON_DEBOUNCE_MS = 40,
-                        POSITION_SCAN_INTERVAL_MS = 20, SENSOR_DEBOUNCE_MS = 30,
+                        POSITION_SCAN_INTERVAL_MS = 5, SENSOR_DEBOUNCE_MS = 10,
                         RESET_DEBOUNCE_MS = 40,
                         INTERMEDIATE_FLOOR_STOP_MS = 2000,
                         MAX_FLOOR_TO_FLOOR_TRAVEL_MS = 5000,
@@ -60,7 +60,6 @@ unsigned long buttonStateChangeMs[BUTTON_COUNT] = {0};
 bool floorSensorStates[FLOOR_COUNT] = {false};
 bool candidateFloorSensorStates[FLOOR_COUNT] = {false};
 unsigned long floorSensorChangeMs[FLOOR_COUNT] = {0};
-bool positionSensorsInitialized = false;
 
 unsigned long lastButtonScanMs = 0, lastPositionScanMs = 0, lastSchedulingUpdateMs = 0;
 
@@ -155,8 +154,7 @@ void stopBeeper(Beeper &b) {
 
 void updateAudioManager(unsigned long now) {
   const bool emergency = emergencyLatched || elevatorState == ElevatorState::EMERGENCY;
-  const bool unknown = sensorFaultLatched ||
-      (positionSensorsInitialized && (!positionKnown || elevatorState == ElevatorState::POSITION_UNKNOWN));
+  const bool unknown = sensorFaultLatched || !positionKnown || elevatorState == ElevatorState::POSITION_UNKNOWN;
 
   // Emergency has the highest priority, then the position-unknown warning.
   if (emergency || unknown) {
@@ -193,14 +191,19 @@ void updateAudioManager(unsigned long now) {
 // ----------------------------- Display --------------------------------
 char previousLcdLine1[17] = "", previousLcdLine2[17] = "";
 
-// Pads the text to 16 chars and rewrites the row only when it changed.
+// Pads the text to 16 chars and writes only the characters that changed
+// (e.g. "Floor: 1" -> "Floor: 2" sends one character instead of 16).
 void showRow(uint8_t row, const char *text, char *previous) {
   char padded[17];
   snprintf(padded, sizeof(padded), "%-16s", text);
-  if (strcmp(padded, previous) == 0) return;
-  lcd.setCursor(0, row);
-  lcd.print(padded);
-  strcpy(previous, padded);
+  int8_t nextCol = -1;  // column the LCD cursor is already at
+  for (uint8_t i = 0; i < 16; i++) {
+    if (padded[i] == previous[i]) continue;
+    if ((int8_t)i != nextCol) lcd.setCursor(i, row);
+    lcd.print(padded[i]);
+    previous[i] = padded[i];
+    nextCol = i + 1;
+  }
 }
 
 void updateDisplay() {
@@ -266,26 +269,16 @@ void readFloorSensors(unsigned long now) {
   for (uint8_t i = 0; i < FLOOR_COUNT; i++) {
     const bool raw = (digitalRead(FLOOR_SENSOR_PINS[i]) == FLOOR_SENSOR_ACTIVE_LEVEL);
 
-    // Debounce sensor changes during normal operation.
+    // Only an inactive -> active change is a newly reached floor.
     if (debounce(raw, candidateFloorSensorStates[i], floorSensorStates[i], floorSensorChangeMs[i],
                  SENSOR_DEBOUNCE_MS, now) &&
-        positionSensorsInitialized && floorSensorStates[i]) {
+        floorSensorStates[i]) {
       const uint8_t newFloor = i + 1;
+      if (newFloor == targetFloor) stopMotor();  // cut power first, before any printing
       if (newFloor != currentFloor) currentFloorJustServed = false;
       currentFloor = newFloor;
       positionKnown = true;
-      if (travelWatchActive) travelSegmentStartedMs = now;
-      Serial.print(F("Position detected: Floor "));
-      Serial.println(currentFloor);
-    }
-  }
-
-  // Recover position if startup had zero or multiple active sensors and readings later become valid.
-  if (positionSensorsInitialized && !positionKnown) {
-    uint8_t detectedFloor;
-    if (countActiveSensors(detectedFloor) == 1) {
-      currentFloor = detectedFloor;
-      positionKnown = true;
+      if (travelWatchActive) travelSegmentStartedMs = now;  // fresh floor-to-floor segment
       Serial.print(F("Position detected: Floor "));
       Serial.println(currentFloor);
     }
@@ -295,8 +288,7 @@ void readFloorSensors(unsigned long now) {
 // ------------------------------ Safety --------------------------------
 bool isPositionConfirmedForReset() {
   uint8_t activeFloor;
-  return positionSensorsInitialized && isPositionValid() &&
-         countActiveSensors(activeFloor) == 1 && activeFloor == currentFloor;
+  return isPositionValid() && countActiveSensors(activeFloor) == 1 && activeFloor == currentFloor;
 }
 
 void attemptEmergencyReset() {
@@ -528,6 +520,37 @@ void updateSensorTimeout(unsigned long now) {
   }
 }
 
+// ------------------------ Fast startup detection ----------------------
+// Reads the floor sensors once at power-up and resolves the position immediately.
+void detectInitialPosition() {
+  delay(2);  // let the sensor inputs settle
+  const unsigned long now = millis();
+
+  for (uint8_t i = 0; i < FLOOR_COUNT; i++) {
+    const bool raw = (digitalRead(FLOOR_SENSOR_PINS[i]) == FLOOR_SENSOR_ACTIVE_LEVEL);
+    floorSensorStates[i] = candidateFloorSensorStates[i] = raw;
+    floorSensorChangeMs[i] = now;
+  }
+
+  uint8_t detectedFloor;
+  const uint8_t count = countActiveSensors(detectedFloor);
+  positionKnown = (count == 1);
+  currentFloor = positionKnown ? detectedFloor : 0;
+
+  if (emergencyLatched)   elevatorState = ElevatorState::EMERGENCY;
+  else if (positionKnown) elevatorState = ElevatorState::IDLE;
+  else                    elevatorState = ElevatorState::POSITION_UNKNOWN;
+
+  if (positionKnown) {
+    Serial.print(F("Initial position: Floor "));
+    Serial.println(currentFloor);
+  } else {
+    Serial.print(F("Initial position: UNKNOWN ("));
+    Serial.print(count == 0 ? F("no floor sensor active") : F("multiple floor sensors active"));
+    Serial.println(')');
+  }
+}
+
 // --------------------------- Arduino entry ----------------------------
 void setup() {
   // Disable the motor before initializing anything else.
@@ -535,6 +558,8 @@ void setup() {
   pinMode(MOTOR_IN1_PIN, OUTPUT);
   pinMode(MOTOR_IN2_PIN, OUTPUT);
   stopMotor();
+
+  Serial.begin(115200);
 
   pinMode(EMERGENCY_PIN, INPUT);
   pinMode(RESET_PIN, INPUT_PULLUP);
@@ -545,9 +570,12 @@ void setup() {
   resetButtonStableHigh = resetButtonCandidateHigh = (digitalRead(RESET_PIN) == HIGH);
   emergencyLatched = (digitalRead(EMERGENCY_PIN) == HIGH);
   digitalWrite(EMERGENCY_LED_PIN, emergencyLatched);
-  if (emergencyLatched) elevatorState = ElevatorState::EMERGENCY;
 
+  // IR module has its own pull-up, so plain INPUT is correct.
   for (uint8_t i = 0; i < FLOOR_COUNT; i++) pinMode(FLOOR_SENSOR_PINS[i], INPUT);
+
+  detectInitialPosition();   // first thing after the pins, before anything slow
+
   for (uint8_t i = 0; i < BUTTON_COUNT; i++) {
     pinMode(BUTTON_PINS[i], INPUT_PULLUP);
     buttonStableHigh[i] = buttonCandidateHigh[i] = (digitalRead(BUTTON_PINS[i]) == HIGH);
@@ -556,41 +584,15 @@ void setup() {
   Wire.begin();
   lcd.init();
   lcd.backlight();
-  lcd.setCursor(0, 0);
-  lcd.print(F("Smart Elevator"));
-  lcd.setCursor(0, 1);
-  lcd.print(F("Starting..."));
+  updateDisplay();           // shows the floor immediately, no "Starting..." screen
 
-  Serial.begin(9600);
   Serial.println(F("Smart Elevator: startup complete"));
   Serial.println(emergencyLatched ? F("Emergency: ACTIVE") : F("Emergency: NORMAL"));
-  Serial.println(F("Direct buttons: READY"));
   Serial.println(F("Motor output: DISABLED"));
 
   const unsigned long now = millis();
   for (uint8_t i = 0; i < BUTTON_COUNT; i++) buttonStateChangeMs[i] = now;
-  for (uint8_t i = 0; i < FLOOR_COUNT; i++) {
-    const bool active = (digitalRead(FLOOR_SENSOR_PINS[i]) == FLOOR_SENSOR_ACTIVE_LEVEL);
-    floorSensorStates[i] = candidateFloorSensorStates[i] = active;
-    floorSensorChangeMs[i] = now;
-  }
-
-  // Read the initial position immediately; no startup calibration wait.
-  uint8_t detectedFloor;
-  const uint8_t activeCount = countActiveSensors(detectedFloor);
-  positionKnown = (activeCount == 1);
-  currentFloor = positionKnown ? detectedFloor : 0;
-  positionSensorsInitialized = true;
-
-  if (positionKnown) {
-    Serial.print(F("Initial position: Floor "));
-    Serial.println(currentFloor);
-  } else if (activeCount == 0) {
-    Serial.println(F("NO FLOOR SENSOR ACTIVE"));
-  } else {
-    Serial.println(F("MULTIPLE FLOOR SENSORS ACTIVE"));
-  }
-
+  for (uint8_t i = 0; i < FLOOR_COUNT; i++) floorSensorChangeMs[i] = now;
   resetButtonChangeMs = now;
   lastButtonScanMs = lastPositionScanMs = lastSchedulingUpdateMs = now;
 }
@@ -612,6 +614,7 @@ void loop() {
 
   updateSensorTimeout(now);       // detect a missing floor sensor before the next motor command
   updateElevatorController();     // serve a newly reached target before scheduling another
+  updateDisplay();                // show the new floor right away
 
   if (now - lastSchedulingUpdateMs >= SCHEDULING_INTERVAL_MS) {
     lastSchedulingUpdateMs = now;
