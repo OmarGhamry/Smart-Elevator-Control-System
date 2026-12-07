@@ -25,20 +25,28 @@ constexpr uint8_t MOTOR_IN2_PIN = 6;
 constexpr uint8_t MOTOR_ENA_PIN = 9;
 
 uint8_t motorPwm = 100;
+constexpr unsigned long MOTOR_TEST_RUN_MS = 1000;
+unsigned long motorStartedMs = 0;
+bool motorRunning = false;
 
 void stopMotor() {
+  motorRunning = false;
   analogWrite(MOTOR_ENA_PIN, 0);
   digitalWrite(MOTOR_IN1_PIN, LOW);
   digitalWrite(MOTOR_IN2_PIN, LOW);
 }
 
 void runUp() {
+  motorRunning = true;
+  motorStartedMs = millis();
   digitalWrite(MOTOR_IN1_PIN, LOW);   // provisional UP = counterclockwise
   digitalWrite(MOTOR_IN2_PIN, HIGH);
   analogWrite(MOTOR_ENA_PIN, motorPwm);
 }
 
 void runDown() {
+  motorRunning = true;
+  motorStartedMs = millis();
   digitalWrite(MOTOR_IN1_PIN, HIGH);  // provisional DOWN = clockwise
   digitalWrite(MOTOR_IN2_PIN, LOW);
   analogWrite(MOTOR_ENA_PIN, motorPwm);
@@ -57,6 +65,11 @@ void setup() {
 }
 
 void loop() {
+  if (motorRunning && millis() - motorStartedMs >= MOTOR_TEST_RUN_MS) {
+    stopMotor();
+    Serial.println(F("Automatic stop after 1 second."));
+  }
+
   if (!Serial.available()) return;
 
   const char command = Serial.read();
