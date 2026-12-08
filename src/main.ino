@@ -30,7 +30,7 @@ const uint8_t BUTTON_PINS[BUTTON_COUNT] = {2, 3, 4, 8, A2, A3};
 LiquidCrystal_I2C lcd(0x27, 16, 2);
 
 // ------------------------------- State --------------------------------
-enum class ElevatorState : uint8_t { POSITION_UNKNOWN, IDLE, MOVING_UP, MOVING_DOWN, EMERGENCY, SENSOR_ERROR };
+enum class ElevatorState : uint8_t { POSITION_UNKNOWN, IDLE, MOVING_UP, MOVING_DOWN, EMERGENCY, SENSOR_ERROR, LOCATING };
 enum class Direction : int8_t { DOWN = -1, STOPPED = 0, UP = 1 };
 enum class MotorRotation : uint8_t { STOPPED, CLOCKWISE, COUNTERCLOCKWISE };
 
@@ -208,7 +208,7 @@ void showRow(uint8_t row, const char *text, char *previous) {
 
 void updateDisplay() {
   static const char *const STATE_TEXT[] = {"POSITION UNKNOWN", "IDLE", "MOVING UP",
-                                           "MOVING DOWN", "EMERGENCY", "SENSOR ERROR"};
+                                           "MOVING DOWN", "EMERGENCY", "SENSOR ERROR", "LOCATING"};
   char line1[17];
   if (isPositionValid()) snprintf(line1, sizeof(line1), "Floor: %u", currentFloor);
   else strcpy(line1, "Floor: --");
@@ -274,7 +274,8 @@ void readFloorSensors(unsigned long now) {
                  SENSOR_DEBOUNCE_MS, now) &&
         floorSensorStates[i]) {
       const uint8_t newFloor = i + 1;
-      if (newFloor == targetFloor) stopMotor();  // cut power first, before any printing
+      // Cut power first, before any printing: target reached, or any floor found while locating.
+      if (newFloor == targetFloor || elevatorState == ElevatorState::LOCATING) stopMotor();
       if (newFloor != currentFloor) currentFloorJustServed = false;
       currentFloor = newFloor;
       positionKnown = true;
@@ -308,21 +309,34 @@ void attemptEmergencyReset() {
 
   if (!emergencyLatched) return;
 
-  // The emergency switch must be released, and the position confirmed, before reset.
+  // The emergency switch must be released before reset.
   if (digitalRead(EMERGENCY_PIN) == HIGH) {
     Serial.println(F("Reset denied: emergency button is still pressed"));
     return;
   }
-  if (!isPositionConfirmedForReset()) {
-    Serial.println(F("Reset denied: position is not confirmed"));
+
+  // Re-sync the position from the floor sensors:
+  //  - one active: the cabin is at that floor
+  //  - none active: the cabin is between floors, so locate (drive down) first
+  //  - several active: ambiguous, so deny
+  uint8_t activeFloor;
+  const uint8_t activeCount = countActiveSensors(activeFloor);
+  if (activeCount > 1) {
+    Serial.println(F("Reset denied: multiple floor sensors active"));
     return;
   }
 
   emergencyLatched = false;
   targetFloor = 0;
   currentDirection = Direction::STOPPED;
-  elevatorState = sensorFaultLatched ? ElevatorState::SENSOR_ERROR : ElevatorState::IDLE;
+  positionKnown = (activeCount == 1);
+  currentFloor = positionKnown ? activeFloor : 0;
+  if (sensorFaultLatched)  elevatorState = ElevatorState::SENSOR_ERROR;
+  else if (positionKnown)  elevatorState = ElevatorState::IDLE;
+  else                     elevatorState = ElevatorState::LOCATING;
   Serial.println(F("Emergency: RESET COMPLETE"));
+  if (elevatorState == ElevatorState::LOCATING)
+    Serial.println(F("Locating: moving down until a floor sensor is active"));
 }
 
 void updateSafetyManager(unsigned long now) {
@@ -384,7 +398,8 @@ uint8_t findNextRequestedFloor() {
 }
 
 void updateScheduling() {
-  if (emergencyLatched || elevatorState == ElevatorState::EMERGENCY || sensorFaultLatched || floorStopDelayActive)
+  if (emergencyLatched || elevatorState == ElevatorState::EMERGENCY || sensorFaultLatched ||
+      elevatorState == ElevatorState::LOCATING || floorStopDelayActive)
     return;
 
   if (!isPositionValid()) {
@@ -450,6 +465,22 @@ void updateElevatorController() {
     Serial.println(F("Intermediate floor stop complete"));
   }
 
+  // Startup locating: drive down until any floor sensor becomes active.
+  if (elevatorState == ElevatorState::LOCATING) {
+    if (isPositionValid()) {
+      stopMotor();
+      currentDirection = Direction::STOPPED;
+      elevatorState = ElevatorState::IDLE;
+      travelWatchActive = false;
+      Serial.print(F("Locating complete: Floor "));
+      Serial.println(currentFloor);
+    } else {
+      currentDirection = Direction::DOWN;
+      setMotorRotation(DOWN_MOTOR_ROTATION);
+    }
+    return;
+  }
+
   if (!isPositionValid()) {
     stopMotor();
     targetFloor = 0;
@@ -497,7 +528,8 @@ void updateElevatorController() {
 void updateSensorTimeout(unsigned long now) {
   if (emergencyLatched || sensorFaultLatched) return;
 
-  if (elevatorState != ElevatorState::MOVING_UP && elevatorState != ElevatorState::MOVING_DOWN) {
+  if (elevatorState != ElevatorState::MOVING_UP && elevatorState != ElevatorState::MOVING_DOWN &&
+      elevatorState != ElevatorState::LOCATING) {
     travelWatchActive = false;
     return;
   }
@@ -537,8 +569,11 @@ void detectInitialPosition() {
   positionKnown = (count == 1);
   currentFloor = positionKnown ? detectedFloor : 0;
 
+  // No sensor active (between floors) -> drive down until one is found.
+  // Multiple sensors active is ambiguous, so that case stays POSITION_UNKNOWN.
   if (emergencyLatched)   elevatorState = ElevatorState::EMERGENCY;
   else if (positionKnown) elevatorState = ElevatorState::IDLE;
+  else if (count == 0)    elevatorState = ElevatorState::LOCATING;
   else                    elevatorState = ElevatorState::POSITION_UNKNOWN;
 
   if (positionKnown) {
@@ -549,6 +584,8 @@ void detectInitialPosition() {
     Serial.print(count == 0 ? F("no floor sensor active") : F("multiple floor sensors active"));
     Serial.println(')');
   }
+  if (elevatorState == ElevatorState::LOCATING)
+    Serial.println(F("Locating: moving down until a floor sensor is active"));
 }
 
 // --------------------------- Arduino entry ----------------------------
@@ -588,7 +625,8 @@ void setup() {
 
   Serial.println(F("Smart Elevator: startup complete"));
   Serial.println(emergencyLatched ? F("Emergency: ACTIVE") : F("Emergency: NORMAL"));
-  Serial.println(F("Motor output: DISABLED"));
+  Serial.println(elevatorState == ElevatorState::LOCATING ? F("Motor output: LOCATING (moving down)")
+                                                          : F("Motor output: DISABLED"));
 
   const unsigned long now = millis();
   for (uint8_t i = 0; i < BUTTON_COUNT; i++) buttonStateChangeMs[i] = now;
