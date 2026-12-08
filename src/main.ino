@@ -21,7 +21,7 @@ constexpr uint8_t EMERGENCY_LED_PIN = 13;  // Red LED: ON while emergency is lat
 constexpr uint8_t RESET_PIN = 7;           // NO push button: LOW while pressed
 constexpr uint8_t SPEAKER_PIN = A1;
 constexpr uint8_t MOTOR_IN1_PIN = 5, MOTOR_IN2_PIN = 6, MOTOR_ENA_PIN = 9;
-constexpr uint8_t DEFAULT_MOTOR_PWM = 150;
+constexpr uint8_t DEFAULT_MOTOR_PWM = 255;
 constexpr uint8_t FLOOR_SENSOR_ACTIVE_LEVEL = LOW;
 const uint8_t FLOOR_SENSOR_PINS[FLOOR_COUNT] = {10, 11, 12};
 // Order: external floors 1-3, then internal floors 1-3 (direct NO buttons).
