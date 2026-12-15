@@ -1,96 +1,100 @@
 # Smart Elevator Control System
 
-An academic **Computer Organization** project that implements and simulates a three-floor smart elevator using an Arduino Uno R3 and Proteus. The validated simulation is the basis for a later physical prototype.
+An educational **Computer Organization** project implementing a three-floor elevator model using an Arduino Uno R3. The firmware controls floor requests, IR floor detection, a reversible DC motor, a seven-segment display, audio feedback, and emergency handling.
 
-## Current Proteus Prototype
+![Three-floor elevator concept animation](assets/elevator-concept-animation.svg)
+
+<sub>Illustrative concept animation — not a live simulation or a safety-certified elevator design.</sub>
+
+## Current System
 
 | Item | Current configuration |
 |---|---|
-| Floors | 3 |
+| Floors | 3 (firmware indices 0, 1, 2) |
 | Controller | Arduino Uno R3 |
-| Motor | Reversible DC motor |
-| Motor driver | L298 Proteus module (TheEngineeringProjects model) |
-| Motor control | Direction pins + PWM; simulation PWM value 150 |
-| Floor detection | 3 IR obstacle-sensor models, one per floor |
-| Sensor logic | HIGH when the simulated sensor detects the cabin |
-| Request inputs | 3 external hall buttons + 3 internal cabin buttons |
-| Input expander | PCF8574 at I2C address 0x20 |
-| Display | 16x2 I2C LCD at address 0x27 |
-| Audio | Speaker on A1, driven with tone()/noTone() |
-| Emergency | Normally-open push button on A0 (active HIGH), 10kΩ pull-down, NOT + AND hardware motor-enable gate |
-| Doors | Out of scope; no automatic door mechanism |
+| Motor driver | L298 / L298N H-bridge |
+| Motor control | IN1/D5, IN2/D6, ENA/D9 PWM |
+| Default motor speed | 70% PWM |
+| Floor detection | 3 IR sensors, active LOW |
+| Request inputs | 3 cabin buttons + 3 hall-call buttons, directly connected to Arduino |
+| Display | Common-anode 7-segment display + SN74LS47N |
+| Display inputs | A4/A5 provide BCD A/B; decoder C/D held LOW |
+| Audio | Buzzer/speaker on A1 using `tone()` / `noTone()` |
+| Emergency | NO button on A0, active HIGH, external 10kΩ pull-down |
+| Reset | NO button on D7, active LOW with `INPUT_PULLUP` |
+| Doors | Automatic doors are out of scope |
 
-The complete current mapping is in [hardware/wiring-and-pinout.md](hardware/wiring-and-pinout.md). Proteus results validate the configured simulation models and firmware logic only. Physical motor, sensor, power, braking, mechanical retention, and safety behavior require separate validation.
+**Floor numbering:** The sketch uses zero-based indices 0, 1, and 2. The seven-segment display shows those indices; value 3 represents an unknown floor position. Map the indices to the physical floor labels used on the model.
 
 ## Main Features
 
-- Store internal cabin requests and external hall calls independently.
-- Retain multiple pending requests.
-- Use a direction-based LOOK-style scheduling policy.
-- Track the cabin position using three floor sensors.
-- Control upward/downward movement through an H-bridge.
-- Show the confirmed floor and current state on the LCD.
-- Play arrival, emergency, and position-unknown audio alerts.
-- Latch emergency until the NO button is released and a deliberate reset is accepted with a confirmed cabin position.
-- Clear all pending requests when emergency is first latched.
-- Keep the motor stopped while the cabin position is unknown.
+- Read and debounce six direct request buttons.
+- Store pending floor requests using a bit mask.
+- Use direction-based LOOK-style scheduling.
+- Detect the cabin position using three active-LOW IR sensors.
+- Locate a floor at startup by moving downward if no floor sensor is initially active.
+- Control the motor through an L298 H-bridge with PWM speed control.
+- Display the current floor index through an SN74LS47N decoder.
+- Print floor and controller status to the Serial Monitor.
+- Play an arrival tone and repeating emergency tone.
+- Latch emergency input and require a deliberate reset.
+- Detect travel timeout and stop the motor on a fault.
 
-## Firmware Modules
+## Firmware
 
-| Module | Responsibility |
-|---|---|
-| Input Manager | Read PCF8574 buttons and emergency/reset inputs |
-| Request Manager | Store and clear internal/external requests |
-| Position Manager | Interpret the three floor sensors and track position validity |
-| Scheduling Manager | Select the next requested floor using LOOK-style direction handling |
-| Motor Controller | Control direction and PWM through the H-bridge |
-| Safety Manager | Latch emergency, clear requests, and inhibit motor operation |
-| Display Manager | Show floor and state on the 16x2 I2C LCD |
-| Audio Manager | Generate arrival and fault/emergency alert patterns |
-| Elevator Controller | Coordinate the state machine and modules |
+The current Arduino sketch is [`src/main.ino`](src/main.ino).
 
-## Controller States
+Important default settings in the sketch:
 
-- `POSITION_UNKNOWN` — cabin position has not been verified.
-- `IDLE` — cabin is at a known floor and waiting for requests.
-- `MOVING_UP` — travelling upward.
-- `MOVING_DOWN` — travelling downward.
-- `EMERGENCY` — emergency stop is latched; manual recovery is required.
+- `NUM_FLOORS = 3`
+- `MOTOR_SPEED_PERCENT = 70`
+- `BTN_DEBOUNCE_MS = 30`
+- `EMG_DEBOUNCE_MS = 50`
+- `IR_STABLE_MS = 30`
+- `STOP_WAIT_MS = 2000`
+- `FLOOR_TRAVEL_MS = 5000` (fault timeout is twice this value)
+- `OFFSET_UP_MS = 50`
+- `OFFSET_DOWN_MS = 200`
 
 ## Repository Structure
 
 ```text
-docs/       Scope, requirements, architecture, and team plan
-hardware/   Proteus components and wiring/pin reference
-src/        Arduino firmware
-tests/      Integration test cases and verification notes
+assets/     Project illustrations and SVG animation
+docs/       Requirements, architecture, system overview, and team information
+hardware/  Component list and wiring / pin reference
+src/       Arduino firmware
+tests/     Standalone component tests and integration notes
 ```
 
-## Verification Status
+## Documentation
 
-- [x] Motor direction and PWM tested in Proteus.
-- [x] Three floor sensors and six active request buttons mapped in firmware.
-- [x] PCF8574 input handling and request storage integrated.
-- [x] LOOK-style scheduling tested with multiple pending requests.
-- [x] Movement tested in both directions, including intermediate-floor detection and target-floor stopping.
-- [x] LCD floor/state display tested.
-- [x] Arrival, emergency, and position-unknown audio behavior tested.
-- [x] Emergency hardware stop, software latch, request clearing, and guarded manual reset tested.
-- [x] Full-system Proteus scenarios completed: startup/position detection, single request, requests added during movement, idle/new request, multiple pending requests, internal plus external requests, emergency cancellation, and unknown-position safety.
-- [ ] Physical prototype validation and independent safety review.
+- [System architecture](docs/architecture.md)
+- [Project requirements](docs/requirements.md)
+- [System overview](docs/system-overview.md)
+- [Hardware components](hardware/components-list.md)
+- [Hardware wiring and pinout](hardware/wiring-and-pinout.md)
+- [Team work plan](docs/team-work-plan.md)
+- [Team 7 roster template](docs/team-7.md)
+- [Proteus and hardware test notes](tests/README.md)
 
-See [tests/README.md](tests/README.md) for the recorded integration scenarios and [hardware/wiring-and-pinout.md](hardware/wiring-and-pinout.md) for the current wiring.
+## Safety and Verification
 
-## Team Git Workflow
+Proteus simulation is useful for checking firmware logic but does not validate physical motor torque/current, braking, sensor range, mechanical stability, or real emergency-stop performance.
 
-- `main` is the stable/release branch. Only the repository owner, `@OmarGhamry`, may push to or merge into it.
-- `develop` is the team's integration branch and the target for team Pull Requests.
-- Contributors create task branches from `develop`, such as `feature/floor-detection` or `fix/sensor-debounce`.
-- Open Pull Requests from task branches into `develop`; never target `main` with a team PR.
-- Stable milestones are promoted from `develop` to `main` by the owner.
+Before physical movement tests:
+- Secure the cabin and provide a mechanical catch/retention.
+- Verify the motor and driver ratings and use a suitable external motor supply.
+- Provide independent upper/lower travel limits.
+- Provide a separately engineered hardware emergency power cut-off.
+- Test one subsystem at a time and keep people clear of moving parts.
 
-See [CONTRIBUTING.md](CONTRIBUTING.md), [docs/github-setup.md](docs/github-setup.md), and [docs/team-work-plan.md](docs/team-work-plan.md).
+This is an educational prototype, not a certified elevator. It must never carry passengers.
 
-## Academic Context
+## Git Workflow
 
-Developed as a team project for the Computer Organization course.
+- `main` is the stable/release branch.
+- `develop` is the team's integration branch.
+- Contributors create task branches from `develop` and open Pull Requests into `develop`.
+- Stable milestones are promoted to `main` by the repository owner.
+
+See [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`docs/github-setup.md`](docs/github-setup.md) for the contribution workflow.
