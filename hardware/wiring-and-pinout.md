@@ -1,100 +1,114 @@
-# Proteus Wiring and Pin Map
+# Hardware Wiring and Pinout
 
-This document records the current three-floor Arduino Uno simulation wiring. It is not a substitute for datasheets or a safety review before building the physical prototype.
+This document reflects the current firmware in [`../src/main.ino`](../src/main.ino). It describes the Arduino signal mapping; always verify the exact module and IC pinouts against their datasheets before wiring.
 
 ## Arduino Uno Pin Map
 
-| Arduino pin | Signal / component | Notes |
+| Arduino pin | Connection | Firmware configuration |
 |---|---|---|
-| A0 | Emergency signal | NO push button; LOW normally, HIGH when pressed; 10kΩ pull-down to GND |
-| A1 | Speaker | Use tone()/noTone() |
-| A4 | I2C SDA | Shared by PCF8574 and LCD |
-| A5 | I2C SCL | Shared by PCF8574 and LCD |
+| A0 | Emergency NO button signal | `INPUT`, active HIGH, external 10kΩ pull-down to GND |
+| A1 | Buzzer / speaker | Tone output |
+| A2 | Hall-call button, floor index 1 | `INPUT_PULLUP`, active LOW |
+| A3 | Hall-call button, floor index 2 | `INPUT_PULLUP`, active LOW |
+| A4 | SN74LS47N A input (pin 7) | Digital output, BCD bit 0 |
+| A5 | SN74LS47N B input (pin 1) | Digital output, BCD bit 1 |
+| D0 | Emergency indicator LED | Output; also hardware Serial RX |
+| D2 | Cabin button, floor index 2 | `INPUT_PULLUP`, active LOW |
+| D3 | Cabin button, floor index 1 | `INPUT_PULLUP`, active LOW |
+| D4 | Cabin button, floor index 0 | `INPUT_PULLUP`, active LOW |
 | D5 | L298 IN1 | Motor direction |
 | D6 | L298 IN2 | Motor direction |
-| D7 | Manual Reset button | NO push button to GND; INPUT_PULLUP |
-| D9 | L298 ENA through AND gate | PWM enable; simulation value 150 |
-| D10 | IR sensor — Floor 1 | Detection active HIGH |
-| D11 | IR sensor — Floor 2 | Detection active HIGH |
-| D12 | IR sensor — Floor 3 | Detection active HIGH |
+| D7 | Reset NO button | `INPUT_PULLUP`, pressed LOW |
+| D8 | Hall-call button, floor index 0 | `INPUT_PULLUP`, active LOW |
+| D9 | L298 ENA | PWM enable |
+| D10 | IR sensor, floor index 0 | `INPUT_PULLUP`, active LOW |
+| D11 | IR sensor, floor index 1 | `INPUT_PULLUP`, active LOW |
+| D12 | IR sensor, floor index 2 | `INPUT_PULLUP`, active LOW |
 
-D2-D4, D8, A2, and D13 are not used by the current firmware configuration. Avoid using D0/D1 for application I/O while the Virtual Terminal is used for Serial debugging.
+Firmware floor indices are 0, 1, and 2. Confirm which physical floor label corresponds to each index before mounting the sensors and buttons.
 
-## I2C Devices
+## Request Buttons
 
-The Arduino Uno I2C bus is shared on A4 (SDA) and A5 (SCL).
+All six request buttons use `INPUT_PULLUP`; each normally-open button connects its Arduino input pin to GND when pressed.
 
-| Device | I2C address | Connections |
-|---|---|---|
-| PCF8574 | `0x20` | SDA=A4, SCL=A5 |
-| 16x2 I2C LCD | `0x27` | SDA=A4, SCL=A5 |
+| Request type | Floor index 0 | Floor index 1 | Floor index 2 |
+|---|---|---|---|
+| Cabin button | D4 | D3 | D2 |
+| Hall-call button | D8 | A2 | A3 |
 
-Both devices must share GND with the Arduino and use a suitable supply voltage. Confirm the actual address of each module if replacing the Proteus models.
-
-## PCF8574 Request Buttons
-
-- Address: `0x20` (A0, A1, A2 tied to GND in the current simulation).
-- SDA -> Arduino A4; SCL -> Arduino A5.
-- Each active button connects its port pin to GND.
-- Inputs are active LOW; write `0xFF` before reading the quasi-bidirectional inputs.
-
-| Port | Button |
-|---|---|
-| P0 | External call — Floor 1 |
-| P1 | External call — Floor 2 |
-| P2 | External call — Floor 3 |
-| P3 | Unused |
-| P4 | Internal destination — Floor 1 |
-| P5 | Internal destination — Floor 2 |
-| P6 | Internal destination — Floor 3 |
-| P7 | Unused |
-
-The firmware ignores P3 and P7 because the current prototype has three floors.
-
-## 16x2 I2C LCD
-
-- Model used in Proteus: `I2CLCD16X2GREENADVTEP` (TheEngineeringProjects library).
-- Library: `LiquidCrystal_I2C.h`.
-- I2C address: `0x27`.
-- SDA -> A4; SCL -> A5; VCC -> +5V; GND -> common GND.
-- The LCD displays the confirmed floor on the first row and the current state on the second row.
-
-## Motor Driver
-
-- L298 module: logic supply, motor supply, and common GND connected according to the selected Proteus model.
-- IN1 -> D5; IN2 -> D6; ENA -> output of the emergency AND gate.
-- D9 PWM -> one AND-gate input; output of the emergency NOT gate -> the other input.
-- OUT1/OUT2 -> motor terminals.
-- The two small terminals beneath OUT2 on the specific TheEngineeringProjects Proteus module were connected to GND to make that simulation model operate. This is specific to that library model; do not generalize it to a physical L298 module without checking its pinout.
-
-PWM 150 is a simulation starting point, not a calibrated physical speed.
-
-## Emergency Circuit
-
-- Emergency NO push button is connected between +5V and the emergency signal node.
-- The emergency signal node is connected directly to Arduino A0, a 10kΩ pull-down resistor to GND, and the input of a NOT gate.
-- The NOT-gate output is connected to one AND-gate input.
-- Arduino D9 PWM is connected to the other AND-gate input.
-- AND-gate output -> L298 ENA.
-
-Normal state: the NO button is released, A0 reads LOW, the pull-down holds the signal LOW, and the NOT gate outputs HIGH to permit PWM through the AND gate. Pressed state: +5V drives A0 HIGH, the NOT gate outputs LOW, and the AND gate forces ENA LOW. Firmware also latches emergency; releasing the button must not automatically resume motion. The D7 reset button remains a separate NO button to GND using INPUT_PULLUP.
-
-**Do not alter this tested emergency circuit or its firmware behavior as part of unrelated wiring changes.** This is an educational simulation circuit, not a certified safety circuit.
+Do not connect these inputs to +5V when pressed; the firmware expects active LOW.
 
 ## IR Floor Sensors
 
-- Three sensors, one per floor.
-- VCC -> +5V; GND -> GND.
-- OUT -> D10, D11, D12 for Floors 1, 2, and 3.
-- Sensor output is active HIGH in the current Proteus model.
-- The model showed a delayed LOW transition when detection was removed; do not assume this represents real sensor timing.
+- Sensor outputs connect to D10, D11, and D12 for floor indices 0, 1, and 2.
+- The firmware configures each input as `INPUT_PULLUP`.
+- Detection is active LOW (`IR_ACTIVE = LOW`).
+- Provide a common GND and the correct sensor supply voltage.
+- Align each sensor with its floor marker and test one sensor at a time before full integration.
 
-## Speaker and Serial Debugging
+## SN74LS47N and Seven-Segment Display
 
-- Speaker positive/first terminal -> A1; other terminal -> GND in the tested setup.
-- Use `tone(A1, frequency)` and `noTone(A1)`.
-- Optional Virtual Terminal: Arduino TX/D1 -> terminal RXD, 9600 baud.
+The current sketch drives only two BCD bits:
 
-## Physical Prototype Warning
+| Arduino | SN74LS47N input | IC pin |
+|---|---|---:|
+| A4 | A (least-significant bit) | 7 |
+| A5 | B | 1 |
+| GND / LOW | C | 2 |
+| GND / LOW | D | 6 |
 
-The Proteus L298 model, simulated IR timing, PWM value, and emergency gate do not establish physical safety. Validate the exact driver and motor ratings, supply/current limits, braking, mechanical retention, travel limits, sensor placement, and emergency design independently before physical operation.
+- Use a common-anode seven-segment display.
+- Connect outputs a–g from the decoder to the matching display segments through current-limiting resistors.
+- Connect the display common anode(s) and decoder supply pins according to the datasheets.
+- Set LT, RBI, and BI/RBO to their inactive levels as specified by the SN74LS47N datasheet.
+- The sketch displays 0, 1, and 2 for the three floor indices. It sends value 3 when the current floor is unknown.
+- A4/A5 are not available for I2C while being used as digital BCD outputs.
+
+## L298 Motor Driver
+
+| Arduino | L298 signal |
+|---|---|
+| D5 | IN1 |
+| D6 | IN2 |
+| D9 | ENA (PWM) |
+
+- Connect the motor to the driver's output terminals.
+- Use an external motor supply matched to the motor and driver.
+- Remove the ENA jumper on a typical L298N breakout when D9 controls PWM.
+- Connect grounds as required so the Arduino and driver share a valid logic reference.
+- Confirm actual motor direction with the cabin safely secured; if UP and DOWN are reversed, correct the direction mapping in firmware and tests together.
+- Never connect the motor directly to an Arduino pin or use the Arduino 5V pin as the motor supply.
+
+## Emergency and Reset
+
+**Emergency input:**
+- Connect one side of the normally-open emergency button to +5V.
+- Connect the other side to A0.
+- Add a 10kΩ pull-down resistor from A0 to GND.
+- Released = LOW; pressed = HIGH.
+- Do not leave A0 floating.
+
+**Reset input:**
+- Connect a normally-open reset button between D7 and GND.
+- Firmware uses `INPUT_PULLUP`; released = HIGH, pressed = LOW.
+
+The firmware emergency latch is not a certified safety circuit and does not replace an independent hardware motor power cut-off. A physical build requires a separately engineered emergency-stop path and independent travel-limit protection.
+
+## Buzzer and Serial
+
+- Buzzer/speaker signal → A1; return → GND, using a component appropriate for the output circuit.
+- The sketch uses `tone()` and `noTone()`.
+- Serial Monitor baud rate: 9600.
+- D0 is also assigned as the emergency indicator LED, but D0 is the Uno's hardware Serial RX pin. This may cause upload or serial-input conflicts; disconnect the LED connection during upload if needed.
+
+## Physical Test Checklist
+
+- [ ] Verify all grounds and supply voltages before connecting the motor.
+- [ ] Confirm each request button reads active LOW.
+- [ ] Confirm each IR sensor reads active LOW only at its intended floor marker.
+- [ ] Confirm the seven-segment display shows 0, 1, and 2 correctly.
+- [ ] Confirm motor direction at low-risk conditions with the cabin mechanically secured.
+- [ ] Verify emergency input idle level and pressed level before enabling motor power.
+- [ ] Provide mechanical retention and independent travel limits before full movement tests.
+
+Proteus results do not certify physical safety. Never test with a person or body part beneath a suspended cabin.
