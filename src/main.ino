@@ -1,987 +1,457 @@
-/*
-  Smart Elevator Control System
-  Arduino Uno R3 / Proteus simulation.
-*/
+const uint8_t NUM_FLOORS = 3;
 
-#include <Arduino.h>
-#include <Wire.h>
-#include <LiquidCrystal_I2C.h>
+// Pin definitions
+const uint8_t EMG_BTN   = A0;                      // Active HIGH (external 10k pulldown)
+const uint8_t RESET_BTN = 7;                       // Active LOW (internal pullup)
+const uint8_t LED_EMG   = 0;
+const uint8_t IR_PIN[NUM_FLOORS]   = {10, 11, 12}; // Active LOW floor sensors
+const uint8_t MOTOR_IN1 = 5;
+const uint8_t MOTOR_IN2 = 6;
+const uint8_t MOTOR_ENA = 9;                       // PWM speed control
+const uint8_t CAB_PIN[NUM_FLOORS]  = {4, 3, 2};  // Cabin buttons
+const uint8_t HALL_PIN[NUM_FLOORS] = {A2, A3, 8};    // Hall call buttons
+const uint8_t BUZZER_PIN = A1;
+const uint8_t SEG_A = A4;                          // 74LS47 input A (pin 7)
+const uint8_t SEG_B = A5;                          // 74LS47 input B (pin 1)
 
-// -----------------------------------------------------------------------------
-// System configuration
-// -----------------------------------------------------------------------------
+const uint16_t BEEP_FREQ_ARRIVE = 1500;
+const uint16_t BEEP_FREQ_EMG    = 1000;
 
-constexpr uint8_t FLOOR_COUNT = 3;
-constexpr unsigned long BUTTON_SCAN_INTERVAL_MS = 20;
-constexpr unsigned long BUTTON_DEBOUNCE_MS = 40;
-constexpr unsigned long POSITION_SCAN_INTERVAL_MS = 20;
-constexpr unsigned long SENSOR_DEBOUNCE_MS = 30;
-constexpr unsigned long POSITION_STARTUP_CHECK_MS = 50;
-constexpr unsigned long RESET_DEBOUNCE_MS = 40;
-constexpr unsigned long INTERMEDIATE_FLOOR_STOP_MS = 2000;
-constexpr unsigned long MAX_FLOOR_TO_FLOOR_TRAVEL_MS = 5000;
+#ifndef MOTOR_SPEED_PERCENT
+#define MOTOR_SPEED_PERCENT 70
+#endif
+const uint8_t MOTOR_PWM = (MOTOR_SPEED_PERCENT >= 100) ? 255
+                        : (uint8_t)((uint16_t)MOTOR_SPEED_PERCENT * 255 / 100);
 
-// -----------------------------------------------------------------------------
-// Arduino Uno pin mapping
-// -----------------------------------------------------------------------------
+const uint8_t  IR_ACTIVE       = LOW;
+const uint16_t EMG_DEBOUNCE_MS = 50;
+const uint16_t BTN_DEBOUNCE_MS = 30;
+const uint16_t IR_STABLE_MS    = 30;   // IR reading must stay stable this long
+const uint16_t STOP_WAIT_MS    = 2000;
+const uint16_t BEEP_MS         = 300;
 
-constexpr uint8_t EMERGENCY_PIN = A0;  // NO switch: LOW = normal, HIGH = pressed
-constexpr uint8_t EMERGENCY_LED_PIN = 13;  // Red LED: ON while emergency is latched
-constexpr uint8_t RESET_PIN = 7;       // NO push button: LOW while pressed
-constexpr uint8_t SPEAKER_PIN   = A1;
-constexpr uint8_t I2C_SDA_PIN = A4;
-constexpr uint8_t I2C_SCL_PIN = A5;
+// Extra travel after the IR detects a floor (tune on the real model)
+const uint16_t OFFSET_UP_MS    = 50;
+const uint16_t OFFSET_DOWN_MS  = 200;
 
-LiquidCrystal_I2C lcd(0x27, 16, 2);
+// Travel timeout protection: faults if no floor sensor triggers within 2x FLOOR_TRAVEL_MS
+#ifndef FLOOR_TRAVEL_MS
+#define FLOOR_TRAVEL_MS 5000UL
+#endif
 
-constexpr uint8_t MOTOR_IN1_PIN = 5;
-constexpr uint8_t MOTOR_IN2_PIN = 6;
-constexpr uint8_t MOTOR_ENA_PIN = 9;
-constexpr uint8_t DEFAULT_MOTOR_PWM = 150;
+// HOMING: returning to floor 0 after emergency reset
+// LOCATING: moving down at startup until any floor sensor is triggered
+// SETTLING: floor detected, still moving for the offset time before stopping
+enum State : uint8_t { IDLE, MOVING_UP, MOVING_DOWN, DWELL, HOMING, LOCATING, SETTLING };
+State state = IDLE;
+State afterSettle = DWELL;
+unsigned long settleStart = 0;
+int8_t dir = 1;
+int8_t currentFloor = 0;
+bool faultFlag = false;
+unsigned long travelStart = 0;
+unsigned long dwellStart = 0;
 
-const uint8_t FLOOR_SENSOR_PINS[FLOOR_COUNT] = {10, 11, 12};
-constexpr uint8_t FLOOR_SENSOR_ACTIVE_LEVEL = HIGH;
+bool emergencyFlag = false;
+bool homing = false;
+uint8_t requestMask = 0;
+uint8_t arrivedMask = 0;
+int8_t  isrFloor    = -1;
 
-// -----------------------------------------------------------------------------
-// Direct button mapping — NO buttons wired between input pins and GND
-// -----------------------------------------------------------------------------
+// IR filter state
+bool irCand[NUM_FLOORS];          // latest raw reading (true = sensor sees the flag)
+bool irStable[NUM_FLOORS];        // filtered reading
+unsigned long irSince[NUM_FLOORS];
 
-// Order: external floors 1–3, then internal floors 1–3.
-const uint8_t BUTTON_PINS[6] = {2, 3, 4, 8, A2, A3};
-
-// -----------------------------------------------------------------------------
-// Shared application state
-// -----------------------------------------------------------------------------
-
-enum class ElevatorState : uint8_t {
-  POSITION_UNKNOWN,
-  IDLE,
-  MOVING_UP,
-  MOVING_DOWN,
-  EMERGENCY,
-  SENSOR_ERROR
+enum Status : uint8_t { ST_IDLE, ST_UP, ST_DOWN, ST_STOP, ST_EMG, ST_HOME, ST_FAULT, ST_LOCATE };
+const char* const STATUS_TEXT[] = {
+  "Idle            ",
+  "Moving UP       ",
+  "Moving DOWN     ",
+  "Stopped         ",
+  "EMERGENCY!      ",
+  "Returning to 0  ",
+  "Motor FAULT!    ",
+  "Locating...     "
 };
 
-enum class Direction : int8_t {
-  DOWN = -1,
-  STOPPED = 0,
-  UP = 1
-};
+int8_t shownFloor  = -2;
+int8_t shownStatus = -1;
 
-// Floors are numbered 1..4. Zero means that the position is unknown.
-uint8_t currentFloor = 0;
-uint8_t targetFloor = 0;
-Direction currentDirection = Direction::STOPPED;
-ElevatorState elevatorState = ElevatorState::POSITION_UNKNOWN;
-bool positionKnown = false;
-bool emergencyLatched = false;
-bool floorStopDelayActive = false;
-unsigned long floorStopDelayStartedMs = 0;
-bool currentFloorJustServed = false;
-bool sensorFaultLatched = false;
-bool travelWatchActive = false;
-unsigned long travelSegmentStartedMs = 0;
-
-bool internalRequests[FLOOR_COUNT] = {false};
-bool externalRequests[FLOOR_COUNT] = {false};
-
-bool buttonStableHigh[6] = {true, true, true, true, true, true};
-bool buttonCandidateHigh[6] = {true, true, true, true, true, true};
-unsigned long buttonStateChangeMs[6] = {0};
-
-bool floorSensorStates[FLOOR_COUNT] = {false};
-bool candidateFloorSensorStates[FLOOR_COUNT] = {false};
-unsigned long floorSensorChangeMs[FLOOR_COUNT] = {0};
-bool positionSensorsInitialized = false;
-unsigned long positionStartupCheckMs = 0;
-
-unsigned long lastButtonScanMs = 0;
-unsigned long lastPositionScanMs = 0;
-unsigned long lastSchedulingUpdateMs = 0;
-unsigned long lastAudioUpdateMs = 0;
-
-bool resetButtonStableHigh = true;
-bool resetButtonCandidateHigh = true;
-unsigned long resetButtonChangeMs = 0;
-
-// -----------------------------------------------------------------------------
-// LCD Display Manager — 16x2 I2C LCD
-// -----------------------------------------------------------------------------
-
-char previousLcdLine1[17] = "";
-char previousLcdLine2[17] = "";
-
-// -----------------------------------------------------------------------------
-// Audio Manager — non-blocking arrival and emergency notifications
-// -----------------------------------------------------------------------------
-
-constexpr unsigned int ARRIVAL_BEEP_FREQUENCY_HZ = 1500;
-constexpr unsigned long ARRIVAL_BEEP_DURATION_MS = 150;
-
-constexpr unsigned int EMERGENCY_BEEP_FREQUENCY_HZ = 1000;
-constexpr unsigned long EMERGENCY_BEEP_ON_MS = 120;
-constexpr unsigned long EMERGENCY_BEEP_OFF_MS = 120;
-
-constexpr unsigned int POSITION_UNKNOWN_BEEP_FREQUENCY_HZ = 600;
-constexpr unsigned long POSITION_UNKNOWN_BEEP_ON_MS = 300;
-constexpr unsigned long POSITION_UNKNOWN_BEEP_OFF_MS = 700;
-
-bool arrivalBeepPending = false;
-bool arrivalBeepActive = false;
-unsigned long arrivalBeepStartedMs = 0;
-
-bool emergencyBeepInitialized = false;
-bool emergencyBeepActive = false;
-unsigned long emergencyBeepChangedMs = 0;
-
-bool positionUnknownBeepInitialized = false;
-bool positionUnknownBeepActive = false;
-unsigned long positionUnknownBeepChangedMs = 0;
-
-void requestArrivalBeep() {
-  arrivalBeepPending = true;
+// Sends the floor number to the 74LS47. Unknown floor (-1) is shown as 3.
+void showFloor(int8_t floor) {
+  uint8_t v = (floor >= 0) ? floor : 3;
+  digitalWrite(SEG_A, v & 1);
+  digitalWrite(SEG_B, (v >> 1) & 1);
 }
-
-void updateAudioManager(unsigned long now) {
-  // Emergency audio has the highest priority and overrides all other sounds.
-  if (emergencyLatched || elevatorState == ElevatorState::EMERGENCY) {
-    arrivalBeepPending = false;
-
-    if (arrivalBeepActive || positionUnknownBeepActive) {
-      noTone(SPEAKER_PIN);
-      arrivalBeepActive = false;
-      positionUnknownBeepActive = false;
-    }
-
-    positionUnknownBeepInitialized = false;
-
-    if (!emergencyBeepInitialized) {
-      tone(SPEAKER_PIN, EMERGENCY_BEEP_FREQUENCY_HZ);
-      emergencyBeepActive = true;
-      emergencyBeepChangedMs = now;
-      emergencyBeepInitialized = true;
-    } else if (emergencyBeepActive &&
-               now - emergencyBeepChangedMs >= EMERGENCY_BEEP_ON_MS) {
-      noTone(SPEAKER_PIN);
-      emergencyBeepActive = false;
-      emergencyBeepChangedMs = now;
-    } else if (!emergencyBeepActive &&
-               now - emergencyBeepChangedMs >= EMERGENCY_BEEP_OFF_MS) {
-      tone(SPEAKER_PIN, EMERGENCY_BEEP_FREQUENCY_HZ);
-      emergencyBeepActive = true;
-      emergencyBeepChangedMs = now;
-    }
-
-    return;
-  }
-
-  // Stop and reset the emergency pattern after a valid manual reset.
-  if (emergencyBeepInitialized) {
-    noTone(SPEAKER_PIN);
-    emergencyBeepInitialized = false;
-    emergencyBeepActive = false;
-  }
-
-  // Alert only after startup sensor evaluation confirms an unknown position.
-  if (sensorFaultLatched ||
-      (positionSensorsInitialized &&
-       (!positionKnown || elevatorState == ElevatorState::POSITION_UNKNOWN))) {
-    arrivalBeepPending = false;
-
-    if (arrivalBeepActive) {
-      noTone(SPEAKER_PIN);
-      arrivalBeepActive = false;
-    }
-
-    if (!positionUnknownBeepInitialized) {
-      tone(SPEAKER_PIN, POSITION_UNKNOWN_BEEP_FREQUENCY_HZ);
-      positionUnknownBeepActive = true;
-      positionUnknownBeepChangedMs = now;
-      positionUnknownBeepInitialized = true;
-    } else if (positionUnknownBeepActive &&
-               now - positionUnknownBeepChangedMs >= POSITION_UNKNOWN_BEEP_ON_MS) {
-      noTone(SPEAKER_PIN);
-      positionUnknownBeepActive = false;
-      positionUnknownBeepChangedMs = now;
-    } else if (!positionUnknownBeepActive &&
-               now - positionUnknownBeepChangedMs >= POSITION_UNKNOWN_BEEP_OFF_MS) {
-      tone(SPEAKER_PIN, POSITION_UNKNOWN_BEEP_FREQUENCY_HZ);
-      positionUnknownBeepActive = true;
-      positionUnknownBeepChangedMs = now;
-    }
-
-    return;
-  }
-
-  // Stop the position warning as soon as the cabin position is confirmed.
-  if (positionUnknownBeepInitialized) {
-    noTone(SPEAKER_PIN);
-    positionUnknownBeepInitialized = false;
-    positionUnknownBeepActive = false;
-  }
-
-  if (arrivalBeepPending) {
-    tone(SPEAKER_PIN, ARRIVAL_BEEP_FREQUENCY_HZ);
-    arrivalBeepStartedMs = now;
-    arrivalBeepActive = true;
-    arrivalBeepPending = false;
-  }
-
-  if (arrivalBeepActive &&
-      now - arrivalBeepStartedMs >= ARRIVAL_BEEP_DURATION_MS) {
-    noTone(SPEAKER_PIN);
-    arrivalBeepActive = false;
-  }
-}
-
-// -----------------------------------------------------------------------------
 
 void updateDisplay() {
-  char line1[17];
-  char line2[17];
+  Status s;
+  if (emergencyFlag)             s = faultFlag ? ST_FAULT : ST_EMG;
+  else if (state == HOMING)      s = ST_HOME;
+  else if (state == LOCATING)    s = ST_LOCATE;
+  else if (state == MOVING_UP   || (state == SETTLING && dir > 0)) s = ST_UP;
+  else if (state == MOVING_DOWN || (state == SETTLING && dir < 0)) s = ST_DOWN;
+  else if (state == DWELL)       s = ST_STOP;
+  else                           s = ST_IDLE;
 
-  if (positionKnown && currentFloor >= 1 && currentFloor <= FLOOR_COUNT) {
-    snprintf(line1, sizeof(line1), "Floor: %u", currentFloor);
-  } else {
-    snprintf(line1, sizeof(line1), "Floor: --");
+  bool changed = false;
+
+  if (currentFloor != shownFloor) {
+    showFloor(currentFloor);
+    shownFloor = currentFloor;
+    changed = true;
+  }
+  if ((int8_t)s != shownStatus) {
+    shownStatus = s;
+    changed = true;
   }
 
-  if (emergencyLatched || elevatorState == ElevatorState::EMERGENCY) {
-    snprintf(line2, sizeof(line2), "EMERGENCY");
-  } else {
-    switch (elevatorState) {
-      case ElevatorState::POSITION_UNKNOWN:
-        snprintf(line2, sizeof(line2), "POSITION UNKNOWN");
-        break;
-      case ElevatorState::IDLE:
-        snprintf(line2, sizeof(line2), "IDLE");
-        break;
-      case ElevatorState::MOVING_UP:
-        snprintf(line2, sizeof(line2), "MOVING UP");
-        break;
-      case ElevatorState::MOVING_DOWN:
-        snprintf(line2, sizeof(line2), "MOVING DOWN");
-        break;
-      case ElevatorState::EMERGENCY:
-        snprintf(line2, sizeof(line2), "EMERGENCY");
-        break;
-      case ElevatorState::SENSOR_ERROR:
-        snprintf(line2, sizeof(line2), "SENSOR ERROR");
-        break;
-    }
-  }
-
-  // Update only changed rows to avoid unnecessary LCD flicker.
-  if (strcmp(line1, previousLcdLine1) != 0) {
-    lcd.setCursor(0, 0);
-    lcd.print(F("                "));
-    lcd.setCursor(0, 0);
-    lcd.print(line1);
-    strcpy(previousLcdLine1, line1);
-  }
-
-  if (strcmp(line2, previousLcdLine2) != 0) {
-    lcd.setCursor(0, 1);
-    lcd.print(F("                "));
-    lcd.setCursor(0, 1);
-    lcd.print(line2);
-    strcpy(previousLcdLine2, line2);
+  if (changed) {
+    Serial.print(F("Floor: "));
+    if (currentFloor >= 0) Serial.print(currentFloor);
+    else                   Serial.print('?');
+    Serial.print(F(" | Status: "));
+    Serial.println(STATUS_TEXT[s]);
   }
 }
 
-// -----------------------------------------------------------------------------
-// Motor Controller — direction-neutral rotation commands
-// -----------------------------------------------------------------------------
-// Rotation A/B are intentionally not mapped to elevator UP/DOWN yet.
-// That mapping depends on the physical motor, pulley, and rope arrangement.
-
-enum class MotorRotation : uint8_t {
-  STOPPED,
-  CLOCKWISE,
-  COUNTERCLOCKWISE
-};
-void setMotorRotation(MotorRotation rotation);
-// PROVISIONAL mapping for Proteus integration.
-// Confirm the real UP/DOWN relationship on the physical pulley before hardware use.
-constexpr MotorRotation UP_MOTOR_ROTATION = MotorRotation::COUNTERCLOCKWISE;
-constexpr MotorRotation DOWN_MOTOR_ROTATION = MotorRotation::CLOCKWISE;
-
-void stopMotor() {
-  analogWrite(MOTOR_ENA_PIN, 0);
-  digitalWrite(MOTOR_IN1_PIN, LOW);
-  digitalWrite(MOTOR_IN2_PIN, LOW);
-}
-
-void setMotorRotation(MotorRotation rotation) {
-  // Emergency always has priority over a movement command.
-  if (emergencyLatched || elevatorState == ElevatorState::EMERGENCY ||
-      rotation == MotorRotation::STOPPED) {
-    stopMotor();
-    return;
-  }
-
-  if (rotation == MotorRotation::CLOCKWISE) {
-    digitalWrite(MOTOR_IN1_PIN, HIGH);
-    digitalWrite(MOTOR_IN2_PIN, LOW);
-  } else {
-    digitalWrite(MOTOR_IN1_PIN, LOW);
-    digitalWrite(MOTOR_IN2_PIN, HIGH);
-  }
-
-  analogWrite(MOTOR_ENA_PIN, DEFAULT_MOTOR_PWM);
-}
-
-// -----------------------------------------------------------------------------
-// Request Manager — stores and clears floor requests
-// -----------------------------------------------------------------------------
-
-void addInternalRequest(uint8_t floorIndex) {
-  if (floorIndex < FLOOR_COUNT) {
-    internalRequests[floorIndex] = true;
-  }
-}
-
-void addExternalRequest(uint8_t floorIndex) {
-  if (floorIndex < FLOOR_COUNT) {
-    externalRequests[floorIndex] = true;
-  }
-}
-
-bool hasRequests() {
-  for (uint8_t floorIndex = 0; floorIndex < FLOOR_COUNT; floorIndex++) {
-    if (internalRequests[floorIndex] || externalRequests[floorIndex]) {
-      return true;
-    }
-  }
+// Stable-state debouncer: returns true only when raw stays unchanged for ms
+static bool debounceRead(bool raw, bool &cand, bool &stable, unsigned long &since,
+                         uint16_t ms, unsigned long t) {
+  if (raw != cand) { cand = raw; since = t; }
+  if (cand != stable && (t - since) >= ms) { stable = cand; return true; }
   return false;
 }
 
-void clearFloorRequests(uint8_t floorIndex) {
-  if (floorIndex >= FLOOR_COUNT) {
-    return;
-  }
+// Latches emergency on stable rising edge; resets on falling edge only if emergency button is released
+void processEmergency() {
+  static bool emgCand = (digitalRead(EMG_BTN) == HIGH);
+  static bool emgStable = emgCand;
+  static bool rstCand = (digitalRead(RESET_BTN) == HIGH);
+  static bool rstStable = rstCand;
+  static unsigned long emgSince = 0;
+  static unsigned long rstSince = 0;
 
-  const bool hadRequest =
-      internalRequests[floorIndex] || externalRequests[floorIndex];
+  unsigned long t = millis();
 
-  internalRequests[floorIndex] = false;
-  externalRequests[floorIndex] = false;
-
-  if (hadRequest) {
-    Serial.print(F("Requests cleared at Floor "));
-    Serial.println(floorIndex + 1);
-  }
-}
-
-// -----------------------------------------------------------------------------
-// Input Manager — six direct NO buttons with per-button debouncing
-// -----------------------------------------------------------------------------
-
-void registerButtonPress(uint8_t buttonIndex) {
-  if (buttonIndex >= 6) {
-    return;
-  }
-
-  const uint8_t floorIndex = (buttonIndex < 3)
-      ? buttonIndex
-      : buttonIndex - 3;
-  const uint8_t requestedFloor = floorIndex + 1;
-
-  // Ignore repeated requests for the floor that has just been served while
-  // the cabin is still there. Once another floor is detected, new requests
-  // for the previously served floor are accepted normally.
-  if (floorStopDelayActive && requestedFloor == currentFloor) {
-    Serial.print(F("Request ignored: cabin is serving Floor "));
-    Serial.println(requestedFloor);
-    return;
-  }
-
-  if (buttonIndex < 3) {
-    addExternalRequest(floorIndex);
-    Serial.print(F("External request: Floor "));
-    Serial.println(requestedFloor);
-  } else {
-    addInternalRequest(floorIndex);
-    Serial.print(F("Internal request: Floor "));
-    Serial.println(requestedFloor);
-  }
-}
-
-void readButtons(unsigned long now) {
-  for (uint8_t buttonIndex = 0; buttonIndex < 6; buttonIndex++) {
-    const bool rawIsHigh = (digitalRead(BUTTON_PINS[buttonIndex]) == HIGH);
-
-    if (rawIsHigh != buttonCandidateHigh[buttonIndex]) {
-      buttonCandidateHigh[buttonIndex] = rawIsHigh;
-      buttonStateChangeMs[buttonIndex] = now;
+  if (debounceRead(digitalRead(EMG_BTN) == HIGH, emgCand, emgStable, emgSince, EMG_DEBOUNCE_MS, t)) {
+    if (emgStable && !emergencyFlag) {
+      faultFlag = false;
+      emergencyFlag = true;
+      Serial.println(F(">> EMERGENCY TRIGGERED"));
     }
+  }
 
-    if (buttonCandidateHigh[buttonIndex] != buttonStableHigh[buttonIndex] &&
-        now - buttonStateChangeMs[buttonIndex] >= BUTTON_DEBOUNCE_MS) {
-      const bool wasHigh = buttonStableHigh[buttonIndex];
-      buttonStableHigh[buttonIndex] = buttonCandidateHigh[buttonIndex];
-
-      // INPUT_PULLUP: a HIGH -> LOW transition means the NO button was pressed.
-      if (wasHigh && !buttonStableHigh[buttonIndex]) {
-        registerButtonPress(buttonIndex);
-      }
+  if (debounceRead(digitalRead(RESET_BTN) == HIGH, rstCand, rstStable, rstSince, BTN_DEBOUNCE_MS, t)) {
+    if (!rstStable && emergencyFlag && !emgStable) {
+      emergencyFlag = false;
+      Serial.println(F(">> EMERGENCY RESET"));
     }
   }
 }
 
-// -----------------------------------------------------------------------------
-// Position Manager — four IR floor sensors
-// -----------------------------------------------------------------------------
-
-void readFloorSensors(unsigned long now) {
-  bool allSensorsStable = true;
-
-  for (uint8_t floorIndex = 0; floorIndex < FLOOR_COUNT; floorIndex++) {
-    const bool rawDetected =
-        (digitalRead(FLOOR_SENSOR_PINS[floorIndex]) == FLOOR_SENSOR_ACTIVE_LEVEL);
-
-    if (rawDetected != candidateFloorSensorStates[floorIndex]) {
-      candidateFloorSensorStates[floorIndex] = rawDetected;
-      floorSensorChangeMs[floorIndex] = now;
+void addRequest(uint8_t i) {
+  if (!emergencyFlag && !homing) {
+    if (!(requestMask & (1 << i))) {
+      requestMask |= (1 << i);
+      Serial.print(F("Request added: Floor "));
+      Serial.println(i);
     }
-
-    if (candidateFloorSensorStates[floorIndex] != floorSensorStates[floorIndex]) {
-      if (now - floorSensorChangeMs[floorIndex] >= SENSOR_DEBOUNCE_MS) {
-        const bool wasDetected = floorSensorStates[floorIndex];
-        floorSensorStates[floorIndex] = candidateFloorSensorStates[floorIndex];
-
-        // After startup calibration, only a new inactive -> active transition
-        // represents a newly reached floor.
-        if (positionSensorsInitialized &&
-            !wasDetected && floorSensorStates[floorIndex]) {
-          const uint8_t newlyDetectedFloor = floorIndex + 1;
-          if (newlyDetectedFloor != currentFloor) {
-            // Once the cabin leaves a served floor, any new request for that
-            // floor becomes eligible to be served on a later pass.
-            currentFloorJustServed = false;
-          }
-
-          currentFloor = newlyDetectedFloor;
-          positionKnown = true;
-
-          // A newly confirmed floor starts a fresh floor-to-floor travel segment.
-          if (travelWatchActive) {
-            travelSegmentStartedMs = now;
-          }
-
-          Serial.print(F("Position detected: Floor "));
-          Serial.println(currentFloor);
-        }
-      } else {
-        allSensorsStable = false;
-      }
-    }
-  }
-
-  // At startup, wait until every sensor has settled before determining whether
-  // the cabin is already aligned with exactly one floor sensor.
-  if (!positionSensorsInitialized &&
-      allSensorsStable &&
-      now - positionStartupCheckMs >= POSITION_STARTUP_CHECK_MS) {
-    uint8_t detectedCount = 0;
-    uint8_t detectedFloor = 0;
-
-    for (uint8_t floorIndex = 0; floorIndex < FLOOR_COUNT; floorIndex++) {
-      if (floorSensorStates[floorIndex]) {
-        detectedCount++;
-        detectedFloor = floorIndex + 1;
-      }
-    }
-
-    if (detectedCount == 1) {
-      currentFloor = detectedFloor;
-      positionKnown = true;
-      Serial.print(F("Initial position: Floor "));
-      Serial.println(currentFloor);
-    } else {
-      currentFloor = 0;
-      positionKnown = false;
-
-      if (detectedCount == 0) {
-        Serial.println(F("Initial position: UNKNOWN (no floor sensor active)"));
-      } else {
-        Serial.println(F("Initial position: UNKNOWN (multiple floor sensors active)"));
-      }
-    }
-
-    positionSensorsInitialized = true;
   }
 }
 
-// -----------------------------------------------------------------------------
-// Safety Manager — emergency latch and guarded manual reset
-// -----------------------------------------------------------------------------
+void processButtons() {
+  static bool cabCand[NUM_FLOORS]    = {true, true, true};
+  static bool cabStable[NUM_FLOORS]  = {true, true, true};
+  static bool hallCand[NUM_FLOORS]   = {true, true, true};
+  static bool hallStable[NUM_FLOORS] = {true, true, true};
+  static unsigned long cabSince[NUM_FLOORS]  = {0, 0, 0};
+  static unsigned long hallSince[NUM_FLOORS] = {0, 0, 0};
 
-bool isPositionConfirmedForReset() {
-  if (!positionSensorsInitialized || !positionKnown ||
-      currentFloor < 1 || currentFloor > FLOOR_COUNT) {
-    return false;
-  }
-
-  uint8_t activeSensorCount = 0;
-  uint8_t activeFloor = 0;
-
-  for (uint8_t floorIndex = 0; floorIndex < FLOOR_COUNT; floorIndex++) {
-    if (floorSensorStates[floorIndex]) {
-      activeSensorCount++;
-      activeFloor = floorIndex + 1;
+  unsigned long t = millis();
+  for (uint8_t i = 0; i < NUM_FLOORS; i++) {
+    if (debounceRead(digitalRead(CAB_PIN[i]) == HIGH, cabCand[i], cabStable[i], cabSince[i], BTN_DEBOUNCE_MS, t)) {
+      if (!cabStable[i]) addRequest(i);
     }
-  }
-
-  return activeSensorCount == 1 && activeFloor == currentFloor;
-}
-
-void attemptEmergencyReset() {
-  // A sensor fault can be cleared only after a floor sensor confirms the cabin.
-  if (sensorFaultLatched && !emergencyLatched) {
-    if (!isPositionConfirmedForReset()) {
-      Serial.println(F("Sensor fault reset denied: position is not confirmed"));
-      return;
+    if (debounceRead(digitalRead(HALL_PIN[i]) == HIGH, hallCand[i], hallStable[i], hallSince[i], BTN_DEBOUNCE_MS, t)) {
+      if (!hallStable[i]) addRequest(i);
     }
-
-    sensorFaultLatched = false;
-    travelWatchActive = false;
-
-    // A sensor fault reset cancels all pending requests.
-    for (uint8_t floorIndex = 0; floorIndex < FLOOR_COUNT; floorIndex++) {
-      internalRequests[floorIndex] = false;
-      externalRequests[floorIndex] = false;
-    }
-
-    targetFloor = 0;
-    currentDirection = Direction::STOPPED;
-    floorStopDelayActive = false;
-    currentFloorJustServed = false;
-    elevatorState = ElevatorState::IDLE;
-
-    Serial.println(F("Sensor fault: RESET COMPLETE"));
-    Serial.println(F("All pending requests cleared"));
-    return;
-  }
-
-  if (!emergencyLatched) {
-    return;
-  }
-
-  // The emergency NO switch must be released before reset is accepted.
-  if (digitalRead(EMERGENCY_PIN) == HIGH) {
-    Serial.println(F("Reset denied: emergency button is still pressed"));
-    return;
-  }
-
-  // Never resume motion from an uncertain or unconfirmed cabin position.
-  if (!isPositionConfirmedForReset()) {
-    Serial.println(F("Reset denied: position is not confirmed"));
-    return;
-  }
-
-  emergencyLatched = false;
-  targetFloor = 0;
-  currentDirection = Direction::STOPPED;
-  elevatorState = sensorFaultLatched
-      ? ElevatorState::SENSOR_ERROR
-      : ElevatorState::IDLE;
-
-  Serial.println(F("Emergency: RESET COMPLETE"));
-}
-
-void updateSafetyManager(unsigned long now) {
-  // Latch the emergency state. Releasing the NO button does not clear it.
-  if (digitalRead(EMERGENCY_PIN) == HIGH && !emergencyLatched) {
-    emergencyLatched = true;
-
-    // Emergency cancels every pending cabin and hall request.
-    for (uint8_t floorIndex = 0; floorIndex < FLOOR_COUNT; floorIndex++) {
-      internalRequests[floorIndex] = false;
-      externalRequests[floorIndex] = false;
-    }
-
-    targetFloor = 0;
-    currentDirection = Direction::STOPPED;
-    floorStopDelayActive = false;
-    currentFloorJustServed = false;
-    travelWatchActive = false;
-    elevatorState = ElevatorState::EMERGENCY;
-    Serial.println(F("Emergency: LATCHED"));
-    Serial.println(F("All pending requests cleared"));
-  }
-
-  // Keep the Arduino motor command disabled for the entire latched state.
-  if (emergencyLatched) {
-    analogWrite(MOTOR_ENA_PIN, 0);
-    elevatorState = ElevatorState::EMERGENCY;
-    floorStopDelayActive = false;
-  }
-
-  // Debounce the normally-open reset button (INPUT_PULLUP).
-  const bool rawResetHigh = (digitalRead(RESET_PIN) == HIGH);
-
-  if (rawResetHigh != resetButtonCandidateHigh) {
-    resetButtonCandidateHigh = rawResetHigh;
-    resetButtonChangeMs = now;
-  }
-
-  if (resetButtonCandidateHigh != resetButtonStableHigh &&
-      now - resetButtonChangeMs >= RESET_DEBOUNCE_MS) {
-    const bool wasHigh = resetButtonStableHigh;
-    resetButtonStableHigh = resetButtonCandidateHigh;
-
-    // A HIGH -> LOW transition is one deliberate reset-button press.
-    if (wasHigh && !resetButtonStableHigh) {
-      attemptEmergencyReset();
-    }
-  }
-
-  // Keep the red LED synchronized with the latched emergency state.
-  digitalWrite(EMERGENCY_LED_PIN, emergencyLatched ? HIGH : LOW);
-}
-
-// -----------------------------------------------------------------------------
-// Scheduling Manager — LOOK-style directional request selection
-// -----------------------------------------------------------------------------
-
-constexpr unsigned long SCHEDULING_INTERVAL_MS = 100;
-
-bool isFloorRequested(uint8_t floorIndex) {
-  if (floorIndex >= FLOOR_COUNT) {
-    return false;
-  }
-
-  return internalRequests[floorIndex] || externalRequests[floorIndex];
-}
-
-uint8_t findNextRequestedFloor() {
-  if (!positionKnown || currentFloor < 1 || currentFloor > FLOOR_COUNT) {
-    return 0;
-  }
-
-  // Continue in the current direction first.
-  if (currentDirection == Direction::UP) {
-    for (uint8_t floor = currentFloor + 1; floor <= FLOOR_COUNT; floor++) {
-      if (isFloorRequested(floor - 1)) {
-        return floor;
-      }
-    }
-  } else if (currentDirection == Direction::DOWN) {
-    for (int8_t floor = currentFloor - 1; floor >= 1; floor--) {
-      if (isFloorRequested((uint8_t)(floor - 1))) {
-        return (uint8_t)floor;
-      }
-    }
-  }
-
-  // No request remains ahead: look in the opposite direction.
-  if (currentDirection == Direction::UP) {
-    for (int8_t floor = currentFloor - 1; floor >= 1; floor--) {
-      if (isFloorRequested((uint8_t)(floor - 1))) {
-        return (uint8_t)floor;
-      }
-    }
-  } else if (currentDirection == Direction::DOWN) {
-    for (uint8_t floor = currentFloor + 1; floor <= FLOOR_COUNT; floor++) {
-      if (isFloorRequested(floor - 1)) {
-        return floor;
-      }
-    }
-  } else {
-    // When idle, choose the closest pending floor. Ties go to the lower floor.
-    uint8_t closestFloor = 0;
-    uint8_t closestDistance = FLOOR_COUNT + 1;
-
-    for (uint8_t floor = 1; floor <= FLOOR_COUNT; floor++) {
-      if (!isFloorRequested(floor - 1) ||
-          (currentFloorJustServed && floor == currentFloor)) {
-        continue;
-      }
-
-      const uint8_t distance = (floor > currentFloor)
-          ? floor - currentFloor
-          : currentFloor - floor;
-
-      if (distance < closestDistance) {
-        closestDistance = distance;
-        closestFloor = floor;
-      }
-    }
-
-    return closestFloor;
-  }
-
-  return 0;
-}
-
-void updateScheduling() {
-  if (emergencyLatched || elevatorState == ElevatorState::EMERGENCY ||
-      sensorFaultLatched || floorStopDelayActive) {
-    return;
-  }
-
-  if (!positionKnown || currentFloor < 1 || currentFloor > FLOOR_COUNT) {
-    targetFloor = 0;
-    currentDirection = Direction::STOPPED;
-    elevatorState = ElevatorState::POSITION_UNKNOWN;
-    return;
-  }
-
-  // A request for the floor the cabin is already on must be served
-  // immediately; it must never be interpreted as a DOWN movement.
-  if (isFloorRequested(currentFloor - 1) && !currentFloorJustServed) {
-    clearFloorRequests(currentFloor - 1);
-    currentFloorJustServed = true;
-    targetFloor = 0;
-    currentDirection = Direction::STOPPED;
-    elevatorState = ElevatorState::IDLE;
-    Serial.print(F("Current floor request served: Floor "));
-    Serial.println(currentFloor);
-    return;
-  }
-
-  const uint8_t nextFloor = findNextRequestedFloor();
-
-  if (nextFloor == 0) {
-    targetFloor = 0;
-    currentDirection = Direction::STOPPED;
-    elevatorState = ElevatorState::IDLE;
-    return;
-  }
-
-  const uint8_t previousTarget = targetFloor;
-  const Direction previousDirection = currentDirection;
-
-  targetFloor = nextFloor;
-  currentDirection = (targetFloor > currentFloor)
-      ? Direction::UP
-      : Direction::DOWN;
-  elevatorState = (currentDirection == Direction::UP)
-      ? ElevatorState::MOVING_UP
-      : ElevatorState::MOVING_DOWN;
-
-  if (targetFloor != previousTarget || currentDirection != previousDirection) {
-    Serial.print(F("Next target: Floor "));
-    Serial.print(targetFloor);
-    Serial.print(F(" | Direction: "));
-    Serial.println(currentDirection == Direction::UP ? F("UP") : F("DOWN"));
   }
 }
 
-// -----------------------------------------------------------------------------
-// Elevator Controller — coordinates scheduling, position, and safe stopping
-// -----------------------------------------------------------------------------
-// Motor direction mapping is intentionally kept separate until the physical
-// UP/DOWN relationship of the pulley is confirmed.
-
-void updateElevatorController() {
-  if (emergencyLatched || elevatorState == ElevatorState::EMERGENCY) {
-    stopMotor();
-    travelWatchActive = false;
-    return;
-  }
-
-  if (sensorFaultLatched || elevatorState == ElevatorState::SENSOR_ERROR) {
-    stopMotor();
-    return;
-  }
-
-  // Hold the cabin at an intermediate requested floor without blocking the
-  // main loop, so safety, buttons, and sensors remain responsive.
-  if (floorStopDelayActive) {
-    stopMotor();
-
-    if (millis() - floorStopDelayStartedMs < INTERMEDIATE_FLOOR_STOP_MS) {
-      return;
-    }
-
-    floorStopDelayActive = false;
-    travelWatchActive = false;
-    Serial.println(F("Intermediate floor stop complete"));
-  }
-
-  if (!positionKnown || currentFloor < 1 || currentFloor > FLOOR_COUNT) {
-    stopMotor();
-    targetFloor = 0;
-    currentDirection = Direction::STOPPED;
-    elevatorState = ElevatorState::POSITION_UNKNOWN;
-    return;
-  }
-
-  // If the cabin reaches its selected target, stop and serve that floor.
-  if (targetFloor != 0 && currentFloor == targetFloor) {
-    stopMotor();
-    clearFloorRequests(currentFloor - 1);
-    currentFloorJustServed = true;
-    targetFloor = 0;
-    currentDirection = Direction::STOPPED;
-    elevatorState = ElevatorState::IDLE;
-    travelWatchActive = false;
-
-    Serial.print(F("Target reached: Floor "));
-    Serial.println(currentFloor);
-    requestArrivalBeep();
-
-    // Pause for two seconds only when another floor request is still pending.
-    if (hasRequests()) {
-      floorStopDelayActive = true;
-      floorStopDelayStartedMs = millis();
-      Serial.println(F("Intermediate floor stop: 2 seconds"));
-    }
-
-    return;
-  }
-
-  if (targetFloor == 0) {
-    stopMotor();
-    if (elevatorState != ElevatorState::POSITION_UNKNOWN) {
-      elevatorState = ElevatorState::IDLE;
-    }
-    return;
-  }
-
-  // Translate the scheduler's logical direction into a motor rotation.
-  // The timeout monitor starts when the controller actually begins moving.
-  if (targetFloor > currentFloor) {
-    currentDirection = Direction::UP;
-    elevatorState = ElevatorState::MOVING_UP;
-    setMotorRotation(UP_MOTOR_ROTATION);
-  } else if (targetFloor < currentFloor) {
-    currentDirection = Direction::DOWN;
-    elevatorState = ElevatorState::MOVING_DOWN;
-    setMotorRotation(DOWN_MOTOR_ROTATION);
+// Initial IR reading at startup
+void initIr() {
+  for (uint8_t i = 0; i < NUM_FLOORS; i++) {
+    irCand[i] = irStable[i] = (digitalRead(IR_PIN[i]) == IR_ACTIVE);
+    irSince[i] = millis();
   }
 }
 
-// -----------------------------------------------------------------------------
-// Arduino entry points
-// -----------------------------------------------------------------------------
+// Filters the floor IR sensors and rejects jumps of more than one floor
+void processIr() {
+  unsigned long t = millis();
+  for (uint8_t i = 0; i < NUM_FLOORS; i++) {
+    bool raw = (digitalRead(IR_PIN[i]) == IR_ACTIVE);
+    if (raw != irCand[i]) { irCand[i] = raw; irSince[i] = t; }
+
+    if (irCand[i] == irStable[i] || t - irSince[i] < IR_STABLE_MS) continue;
+
+    if (irCand[i] && currentFloor >= 0 && abs((int)i - currentFloor) > 1) continue;
+
+    irStable[i] = irCand[i];
+    if (irStable[i]) {
+      arrivedMask |= (1 << i);
+      isrFloor = i;
+    }
+  }
+}
+
+uint8_t getMask() { return requestMask; }
+
+uint8_t takeArrived() {
+  uint8_t a = arrivedMask;
+  arrivedMask = 0;
+  return a;
+}
+
+void clearRequest(int8_t floor) { requestMask &= ~(1 << floor); }
+
+bool hasRequestsAbove(int8_t floor, uint8_t mask) { return (mask >> (floor + 1)) != 0; }
+bool hasRequestsBelow(int8_t floor, uint8_t mask) { return (mask & ((1 << floor) - 1)) != 0; }
+
+void motorUp()   { analogWrite(MOTOR_ENA, MOTOR_PWM); digitalWrite(MOTOR_IN1, HIGH); digitalWrite(MOTOR_IN2, LOW);  }
+void motorDown() { analogWrite(MOTOR_ENA, MOTOR_PWM); digitalWrite(MOTOR_IN1, LOW);  digitalWrite(MOTOR_IN2, HIGH); }
+void motorStop() { digitalWrite(MOTOR_IN1, LOW);  digitalWrite(MOTOR_IN2, LOW);  analogWrite(MOTOR_ENA, 0); }
+
+int8_t readFloorSensor() {
+  for (uint8_t i = 0; i < NUM_FLOORS; i++) {
+    if (irStable[i]) return i;
+  }
+  return -1;
+}
+
+int8_t hitFloor(int8_t f, uint8_t arrived, uint8_t mask) {
+  uint8_t reached = arrived;
+  if (f >= 0) reached |= (1 << f);
+  reached &= mask;
+  for (int8_t i = 0; i < NUM_FLOORS; i++) {
+    if (reached & (1 << i)) return i;
+  }
+  return -1;
+}
+
+bool travelTimedOut() {
+  return (unsigned long)(millis() - travelStart) > 2UL * FLOOR_TRAVEL_MS;
+}
+
+void enterFault() {
+  motorStop();
+  homing = false;
+  faultFlag = true;
+  emergencyFlag = true;
+  Serial.println(F(">> FAULT: Travel timeout!"));
+}
+
+// Keep moving for the offset time, then go to the next state
+void startSettle(State next) {
+  afterSettle = next;
+  settleStart = millis();
+  state = SETTLING;
+}
+
+unsigned long beepUntil = 0;
+
+void beep(uint16_t ms) { beepUntil = millis() + ms; }
+
+void updateBuzzer() {
+  static uint16_t curFreq = 0;
+  uint16_t want;
+  if (emergencyFlag) want = ((millis() / 300) & 1) ? BEEP_FREQ_EMG : 0;
+  else               want = ((long)(millis() - beepUntil) < 0) ? BEEP_FREQ_ARRIVE : 0;
+
+  if (want != curFreq) {
+    if (want) tone(BUZZER_PIN, want);
+    else      noTone(BUZZER_PIN);
+    curFreq = want;
+  }
+}
 
 void setup() {
-  // Disable the motor before initializing the rest of the system.
-  pinMode(MOTOR_ENA_PIN, OUTPUT);
-  pinMode(MOTOR_IN1_PIN, OUTPUT);
-  pinMode(MOTOR_IN2_PIN, OUTPUT);
-  analogWrite(MOTOR_ENA_PIN, 0);
-  digitalWrite(MOTOR_IN1_PIN, LOW);
-  digitalWrite(MOTOR_IN2_PIN, LOW);
-
-  pinMode(EMERGENCY_PIN, INPUT);
-  pinMode(RESET_PIN, INPUT_PULLUP);
-  resetButtonStableHigh = (digitalRead(RESET_PIN) == HIGH);
-  resetButtonCandidateHigh = resetButtonStableHigh;
-  emergencyLatched = (digitalRead(EMERGENCY_PIN) == HIGH);
-  pinMode(EMERGENCY_LED_PIN, OUTPUT);
-  digitalWrite(EMERGENCY_LED_PIN, emergencyLatched ? HIGH : LOW);
-  if (emergencyLatched) {
-    elevatorState = ElevatorState::EMERGENCY;
-  }
-
-  pinMode(SPEAKER_PIN, OUTPUT);
-  noTone(SPEAKER_PIN);
-
-  for (uint8_t i = 0; i < FLOOR_COUNT; i++) {
-    pinMode(FLOOR_SENSOR_PINS[i], INPUT);
-  }
-
-  // Configure the six direct NO request buttons (pressed = LOW).
-  for (uint8_t i = 0; i < 6; i++) {
-    pinMode(BUTTON_PINS[i], INPUT_PULLUP);
-    buttonStableHigh[i] = (digitalRead(BUTTON_PINS[i]) == HIGH);
-    buttonCandidateHigh[i] = buttonStableHigh[i];
-  }
-
-  Wire.begin();
-  lcd.init();
-  lcd.backlight();
-  lcd.setCursor(0, 0);
-  lcd.print(F("Smart Elevator"));
-  lcd.setCursor(0, 1);
-  lcd.print(F("Starting..."));
-
   Serial.begin(9600);
-  Serial.println(F("Smart Elevator: startup complete"));
-  Serial.println(emergencyLatched ? F("Emergency: ACTIVE") : F("Emergency: NORMAL"));
-  Serial.println(F("Direct buttons: READY"));
-  Serial.println(F("Motor output: DISABLED"));
+  Serial.println(F("=== Elevator Controller Started ==="));
 
-  const unsigned long now = millis();
-  for (uint8_t i = 0; i < 6; i++) {
-    buttonStateChangeMs[i] = now;
-  }
-  for (uint8_t i = 0; i < FLOOR_COUNT; i++) {
-    floorSensorChangeMs[i] = now;
-  }
-
-  positionStartupCheckMs = now;
-  resetButtonChangeMs = now;
-  lastButtonScanMs = now;
-  lastPositionScanMs = now;
-  lastSchedulingUpdateMs = now;
-  lastAudioUpdateMs = now;
-}
-
-void updateSensorTimeout(unsigned long now) {
-  if (emergencyLatched || sensorFaultLatched) {
-    return;
+  pinMode(EMG_BTN, INPUT);
+  pinMode(RESET_BTN, INPUT_PULLUP);
+  pinMode(LED_EMG, OUTPUT);
+  pinMode(MOTOR_IN1, OUTPUT);
+  pinMode(MOTOR_IN2, OUTPUT);
+  pinMode(MOTOR_ENA, OUTPUT);
+  pinMode(BUZZER_PIN, OUTPUT);
+  noTone(BUZZER_PIN);
+  pinMode(SEG_A, OUTPUT);
+  pinMode(SEG_B, OUTPUT);
+  for (uint8_t i = 0; i < NUM_FLOORS; i++) {
+    pinMode(IR_PIN[i], INPUT_PULLUP);
+    pinMode(CAB_PIN[i], INPUT_PULLUP);
+    pinMode(HALL_PIN[i], INPUT_PULLUP);
   }
 
-  const bool moving =
-      elevatorState == ElevatorState::MOVING_UP ||
-      elevatorState == ElevatorState::MOVING_DOWN;
+  motorStop();
+  digitalWrite(LED_EMG, LOW);
 
-  if (!moving) {
-    travelWatchActive = false;
-    return;
+  // If cabin is between floors at startup, move down until any floor sensor triggers
+  initIr();
+  int8_t f = readFloorSensor();
+  currentFloor = f;
+  dir = -1;
+  if (f >= 0) {
+    state = IDLE;
+  } else {
+    homing = true;
+    travelStart = millis();
+    state = LOCATING;
   }
 
-  if (!travelWatchActive) {
-    travelWatchActive = true;
-    travelSegmentStartedMs = now;
-    return;
-  }
-
-  if (now - travelSegmentStartedMs >= MAX_FLOOR_TO_FLOOR_TRAVEL_MS) {
-    sensorFaultLatched = true;
-    travelWatchActive = false;
-    stopMotor();
-    targetFloor = 0;
-    currentDirection = Direction::STOPPED;
-    elevatorState = ElevatorState::SENSOR_ERROR;
-
-    Serial.println(F("SENSOR ERROR: floor sensor timeout"));
-    Serial.println(F("Motor stopped; press RESET after position is confirmed"));
-  }
+  updateDisplay();
 }
 
 void loop() {
-  const unsigned long now = millis();
+  processEmergency();
+  processButtons();
+  processIr();
+  updateBuzzer();
 
-  updateSafetyManager(now);
+  // Update current floor and reset travel timeout on sensor activity
+  int8_t f = readFloorSensor();
+  uint8_t arrived = takeArrived();
+  if (f >= 0) {
+    currentFloor = f;
+  } else if (isrFloor >= 0) {
+    currentFloor = isrFloor;
+  }
+  isrFloor = -1;
+  if (arrived) travelStart = millis();
 
-  if (now - lastButtonScanMs >= BUTTON_SCAN_INTERVAL_MS) {
-    lastButtonScanMs = now;
-    readButtons(now);
+  // Emergency / Fault handling
+  static bool wasEmergency = false;
+  if (emergencyFlag) {
+    wasEmergency = true;
+    motorStop();
+    digitalWrite(LED_EMG, faultFlag ? ((millis() >> 8) & 1) : HIGH);
+    updateDisplay();
+    return;
+  }
+  digitalWrite(LED_EMG, LOW);
+
+  // On emergency reset, clear pending requests and return to floor 0
+  if (wasEmergency) {
+    wasEmergency = false;
+    faultFlag = false;
+    requestMask = 0;
+    dir = -1;
+    if (f == 0) {
+      homing = false;
+      state = IDLE;
+    } else {
+      homing = true;
+      travelStart = millis();
+      state = HOMING;
+    }
   }
 
-  if (now - lastPositionScanMs >= POSITION_SCAN_INTERVAL_MS) {
-    lastPositionScanMs = now;
-    readFloorSensors(now);
+  uint8_t mask = getMask();
+  int8_t hit;
+
+  // SCAN state machine
+  switch (state) {
+
+    case IDLE:
+      if (mask & (1 << currentFloor)) {
+        clearRequest(currentFloor);
+        mask &= ~(1 << currentFloor);
+      }
+      if (dir > 0) {
+        if      (hasRequestsAbove(currentFloor, mask)) { dir = +1; state = MOVING_UP;   }
+        else if (hasRequestsBelow(currentFloor, mask)) { dir = -1; state = MOVING_DOWN; }
+      } else {
+        if      (hasRequestsBelow(currentFloor, mask)) { dir = -1; state = MOVING_DOWN; }
+        else if (hasRequestsAbove(currentFloor, mask)) { dir = +1; state = MOVING_UP;   }
+      }
+      if (state != IDLE) travelStart = millis();
+      break;
+
+    case MOVING_UP:
+      motorUp();
+      if ((hit = hitFloor(f, arrived, mask)) >= 0) {
+        currentFloor = hit;
+        clearRequest(hit);
+        startSettle(DWELL);
+      } else if (!hasRequestsAbove(currentFloor, mask)) {
+        motorStop();
+        state = IDLE;
+      } else if (travelTimedOut()) {
+        enterFault();
+      }
+      break;
+
+    case MOVING_DOWN:
+      motorDown();
+      if ((hit = hitFloor(f, arrived, mask)) >= 0) {
+        currentFloor = hit;
+        clearRequest(hit);
+        startSettle(DWELL);
+      } else if (!hasRequestsBelow(currentFloor, mask)) {
+        motorStop();
+        state = IDLE;
+      } else if (travelTimedOut()) {
+        enterFault();
+      }
+      break;
+
+    case HOMING:
+      if (f == 0 || (arrived & 1)) {
+        currentFloor = 0;
+        startSettle(DWELL);
+      } else if (travelTimedOut()) {
+        enterFault();
+      } else {
+        motorDown();
+      }
+      break;
+
+    case LOCATING:
+      if (f >= 0 || arrived) {
+        startSettle(IDLE);
+      } else if (travelTimedOut()) {
+        enterFault();
+      } else {
+        motorDown();
+      }
+      break;
+
+    case SETTLING:
+      if (millis() - settleStart >= (dir > 0 ? OFFSET_UP_MS : OFFSET_DOWN_MS)) {
+        motorStop();
+        if (homing) { requestMask = 0; homing = false; }
+        if (afterSettle == DWELL) {
+          beep(BEEP_MS);
+          dwellStart = millis();
+        }
+        state = afterSettle;
+      } else if (dir > 0) {
+        motorUp();
+      } else {
+        motorDown();
+      }
+      break;
+
+    case DWELL:
+      motorStop();
+      clearRequest(currentFloor);
+      if (millis() - dwellStart >= STOP_WAIT_MS) state = IDLE;
+      break;
   }
 
-  // Detect a missing floor sensor before issuing another motor command.
-  updateSensorTimeout(now);
-
-  // Service a newly reached target before the scheduler selects another one.
-  updateElevatorController();
-
-  if (now - lastSchedulingUpdateMs >= SCHEDULING_INTERVAL_MS) {
-    lastSchedulingUpdateMs = now;
-    updateScheduling();
-  }
-
-  updateElevatorController();
   updateDisplay();
-  updateAudioManager(now);
 }
